@@ -12,7 +12,8 @@ round use the same data better than a net of dmc1's shape?
    :MORE ARGUMENTS for that arm's train/e2e.py).
 4. A table of the arms' held-out reports in log.txt.
 
-Stop it any time; re-running skips finished files and finished arms.
+Stop it any time; re-running skips finished files and finished arms, and
+carries an unfinished arm on from the last file it finished.
 """
 
 import argparse
@@ -112,7 +113,7 @@ def main():
         done = os.path.join(d, f"{name}.done")
         if not os.path.exists(done):
             cmd = [sys.executable, os.path.join(HERE, "e2e.py")] + parts + ["--val", val, "--out", out, "--width", str(width),
-                   "--depth", str(depth), "--head", str(head), "--seq", str(seq), "--eval-every", str(max(1, args.parts // 5))]
+                   "--depth", str(depth), "--head", str(head), "--seq", str(seq), "--eval-every", str(max(1, args.parts // 5)), "--resume"]
             if args.device:
                 cmd += ["--device", args.device]
             secs = run(cmd + args.extra.split() + more.split(), os.path.join(d, f"{name}.txt"))

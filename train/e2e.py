@@ -464,6 +464,8 @@ def main():
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--resume", action="store_true",
+                    help="carry on from --out and its .json if they exist (after the last finished file; the optimizer starts afresh)")
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if args.threads:
@@ -476,10 +478,19 @@ def main():
     n_par = sum(p.numel() for p in model.parameters())
     print(f"{n_par} parameters, {model.arch}; held out: {len(val)} records from {val.rounds} rounds; on {dev}", flush=True)
     log, steps, seen, t0 = [], 0, 0, time.time()
+    log_path = os.path.splitext(args.out)[0] + ".json"
+    if args.resume and os.path.exists(args.out) and os.path.exists(log_path):
+        log = json.load(open(log_path, encoding="utf-8"))["log"]
+        model.load_state_dict(torch.load(args.out, map_location=dev)["model"])
+        if log:
+            steps, seen, t0 = log[-1]["steps"], log[-1]["records"], time.time() - log[-1]["mins"] * 60
+        print(f"resumed after {len(log)} files", flush=True)
     gen = torch.Generator(device=dev)
     gen.manual_seed(args.seed)
     files = [f for _ in range(args.epochs) for f in args.data]
     for fi, path in enumerate(files):
+        if fi < len(log):
+            continue
         data = Data([path])
         if data.dims != val.dims:
             raise SystemExit(f"{path}: layout {data.dims}, expected {val.dims}")
@@ -524,9 +535,13 @@ def main():
             msg += "\n" + show(line["val"])
         print(msg, flush=True)
         log.append(line)
-        torch.save(dict(arch=model.arch, dims=val.dims, model=model.state_dict(), args=vars(args)), args.out)
-        with open(os.path.splitext(args.out)[0] + ".json", "w", encoding="utf-8") as f:
+        # Each by rename, the model first: a stop in between leaves a model
+        # one file ahead of its log, and --resume trains that file again.
+        torch.save(dict(arch=model.arch, dims=val.dims, model=model.state_dict(), args=vars(args)), args.out + ".tmp")
+        with open(log_path + ".tmp", "w", encoding="utf-8") as f:
             json.dump(dict(parameters=n_par, arch=model.arch, args=vars(args), log=log), f, indent=1)
+        os.replace(args.out + ".tmp", args.out)
+        os.replace(log_path + ".tmp", log_path)
 
 
 if __name__ == "__main__":
