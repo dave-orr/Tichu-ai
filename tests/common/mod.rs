@@ -27,6 +27,78 @@ pub fn random_tnet() -> &'static str {
     })
 }
 
+/// A small random model in the `.te2e` format (see `src/bots/e2enet.rs`):
+/// one attention layer over the history, random weights, no check decisions.
+pub fn random_te2e() -> &'static str {
+    use tichu_engine::e2e::{CAND_DIM, E_STATE_DIM};
+    use tichu_engine::features::TOKEN_DIM;
+    static PATH: OnceLock<String> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let mut rng = StdRng::seed_from_u64(11);
+        let (w, k, d) = (16, 8, 8);
+        let mut tensors: Vec<(String, Vec<usize>)> = vec![
+            ("tok_in.weight".into(), vec![d, TOKEN_DIM]),
+            ("tok_in.bias".into(), vec![d]),
+            ("pos.weight".into(), vec![257, d]),
+            ("cls".into(), vec![d]),
+        ];
+        let l = "attn.layers.0";
+        for (name, shape) in [
+            ("self_attn.in_proj_weight", vec![3 * d, d]),
+            ("self_attn.in_proj_bias", vec![3 * d]),
+            ("self_attn.out_proj.weight", vec![d, d]),
+            ("self_attn.out_proj.bias", vec![d]),
+            ("linear1.weight", vec![2 * d, d]),
+            ("linear1.bias", vec![2 * d]),
+            ("linear2.weight", vec![d, 2 * d]),
+            ("linear2.bias", vec![d]),
+            ("norm1.weight", vec![d]),
+            ("norm1.bias", vec![d]),
+            ("norm2.weight", vec![d]),
+            ("norm2.bias", vec![d]),
+        ] {
+            tensors.push((format!("{l}.{name}"), shape));
+        }
+        for (name, shape) in [
+            ("attn_norm.weight", vec![d]),
+            ("attn_norm.bias", vec![d]),
+            ("inp.weight", vec![w, E_STATE_DIM + d]),
+            ("inp.bias", vec![w]),
+            ("blocks.0.weight", vec![w, w]),
+            ("blocks.0.bias", vec![w]),
+            ("value.0.weight", vec![k / 2, w]),
+            ("value.0.bias", vec![k / 2]),
+            ("value.2.weight", vec![1, k / 2]),
+            ("value.2.bias", vec![1]),
+            ("q1.weight", vec![k, w + CAND_DIM]),
+            ("q1.bias", vec![k]),
+            ("q2.weight", vec![6, k]),
+            ("q2.bias", vec![6]),
+        ] {
+            tensors.push((name.into(), shape));
+        }
+        let header = serde_json::json!({
+            "dims": {"state_dim": E_STATE_DIM, "cand_dim": CAND_DIM, "token_dim": TOKEN_DIM},
+            "arch": {"width": w, "depth": 2, "head": k, "seq": d, "seq_kind": "attn", "seq_layers": 1},
+            "scale": 100.0, "max_tokens": 256, "heads": 4, "probes": 0,
+            "tensors": tensors.iter().map(|(n, s)| serde_json::json!({"name": n, "shape": s})).collect::<Vec<_>>(),
+        });
+        let hb = serde_json::to_vec(&header).unwrap();
+        let mut file = b"TE2N".to_vec();
+        file.extend_from_slice(&1u32.to_le_bytes());
+        file.extend_from_slice(&(hb.len() as u32).to_le_bytes());
+        file.extend_from_slice(&hb);
+        for (_, shape) in &tensors {
+            for _ in 0..shape.iter().product::<usize>() {
+                file.extend_from_slice(&rng.gen_range(-0.3f32..0.3).to_le_bytes());
+            }
+        }
+        let path = temp_path("random.te2e");
+        std::fs::write(&path, file).unwrap();
+        path.to_str().unwrap().to_string()
+    })
+}
+
 /// A `.tnet` file with a 16-wide trunk and 8-wide heads, random weights.
 pub fn tnet_bytes(seed: u64, with_weights: bool) -> Vec<u8> {
     tnet_with_header(seed, with_weights, |_| {})
@@ -95,6 +167,8 @@ pub fn bot_specs() -> Vec<String> {
     v.push(format!("vpimc2:{}", random_tnet()));
     v.push(format!("label2/p3:net:{}", random_tnet()));
     v.push(format!("search:{}", random_tnet()));
+    v.push(format!("e2e:{}:h2", random_te2e()));
+    v.push(format!("e2e~a@5:{}:heuristic", random_te2e()));
     v
 }
 
