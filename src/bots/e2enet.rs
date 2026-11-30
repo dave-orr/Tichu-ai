@@ -10,6 +10,9 @@
 //!
 //! KINDS: p plays (the default), b bombs out of turn, g Grand Tichu,
 //! s Small Tichu, x the pass, w the wish, d the Dragon gift; `a` = all.
+//! `c` = plays by the model's copying head instead (its policy logits,
+//! trained with `--policy-weight` to put a teacher's play first): the top
+//! option, whatever the inner bot would play.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -94,6 +97,9 @@ struct Probe {
 }
 
 pub struct E2eNet {
+    /// The copying head corrects the inner bot's net's log-probabilities.
+    pub residual: bool,
+    lp_scale: f32,
     seq: usize,
     heads: usize,
     max_tokens: usize,
@@ -132,6 +138,8 @@ struct Arch {
     seq: usize,
     #[serde(default)]
     seq_layers: usize,
+    #[serde(default)]
+    residual: bool,
 }
 
 #[derive(Deserialize)]
@@ -196,6 +204,7 @@ impl E2eNet {
         let inp = lin("inp")?;
         let blocks = (0..h.arch.depth - 1).map(|i| lin(&format!("blocks.{i}"))).collect::<Result<Vec<_>, _>>()?;
         let (value1, value2, q1, q2) = (lin("value.0")?, lin("value.2")?, lin("q1")?, lin("q2")?);
+        let lp_scale = take("lp_scale").map(|t| t.1[0]).unwrap_or(1.0);
         let (pos, cls) = if seq > 0 { (take("pos.weight")?.1, take("cls")?.1) } else { (vec![], vec![]) };
         if inp.n_in != E_STATE_DIM + seq || inp.n_out() != h.arch.width {
             return Err(format!("{path}: unexpected input layer"));
@@ -218,7 +227,7 @@ impl E2eNet {
             let f: Vec<f32> = bytes(4 * (1 + n_opt))?.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
             probes.push(Probe { state, tokens, cands, v: f[0], q: f[1..].to_vec() });
         }
-        let net = E2eNet { seq, heads: h.heads, max_tokens: h.max_tokens, scale: h.scale, tok_in, pos, cls, layers, attn_norm, inp, blocks, value1, value2, q1, q2, probes };
+        let net = E2eNet { residual: h.arch.residual, lp_scale, seq, heads: h.heads, max_tokens: h.max_tokens, scale: h.scale, tok_in, pos, cls, layers, attn_norm, inp, blocks, value1, value2, q1, q2, probes };
         let err = net.probe_error();
         if err > 0.05 {
             return Err(format!("{path}: this build computes the model's check decisions {err:.3} points off"));
@@ -377,6 +386,16 @@ impl E2eNet {
 
     /// An option's score, in points: `cand` is its `CAND_DIM` bytes.
     pub fn q(&self, h: &[f32], cand: &[u8]) -> f32 {
+        (self.value_raw(h) + self.option(h, cand)[0]) * self.scale
+    }
+
+    /// The copying head's logit for an option.
+    pub fn policy(&self, h: &[f32], cand: &[u8]) -> f32 {
+        self.option(h, cand)[5]
+    }
+
+    /// The option head's outputs: advantage, first-out logits, policy logit.
+    fn option(&self, h: &[f32], cand: &[u8]) -> Vec<f32> {
         let mut x = Vec::with_capacity(h.len() + CAND_DIM);
         x.extend_from_slice(h);
         x.extend(cand.iter().map(|b| *b as f32 / 255.0));
@@ -387,7 +406,7 @@ impl E2eNet {
         }
         let mut o = vec![0f32; self.q2.n_out()];
         self.q2.apply(&a, &mut o);
-        (self.value_raw(h) + o[0]) * self.scale
+        o
     }
 }
 
@@ -407,6 +426,8 @@ pub struct Kinds {
     pub bomb: bool,
     pub wish: bool,
     pub dragon: bool,
+    /// Plays by the copying head.
+    pub copy: bool,
 }
 
 impl Kinds {
@@ -421,7 +442,8 @@ impl Kinds {
                 'b' => k.bomb = true,
                 'w' => k.wish = true,
                 'd' => k.dragon = true,
-                'a' => k = Kinds { grand: true, small: true, pass: true, play: true, bomb: true, wish: true, dragon: true },
+                'c' => k.copy = true,
+                'a' => k = Kinds { grand: true, small: true, pass: true, play: true, bomb: true, wish: true, dragon: true, copy: k.copy },
                 _ => return None,
             }
         }
@@ -434,6 +456,8 @@ pub struct E2eBot {
     kinds: Kinds,
     margin: f32,
     inner: Box<dyn Bot>,
+    /// The play net inside the inner bot, for a residual copying head.
+    anchor: Option<Arc<crate::bots::net::Net>>,
     walk: HistoryWalk,
 }
 
@@ -457,7 +481,12 @@ impl E2eBot {
             h => Kinds::parse(h.strip_prefix('~')?)?,
         };
         let net = E2eNet::cached(path).map_err(|e| eprintln!("{e}")).ok()?;
-        Some(E2eBot { net, kinds, margin, inner: crate::bots::by_name(inner, seed)?, walk: HistoryWalk::default() })
+        let anchor = crate::e2e::anchor_of(inner);
+        if kinds.copy && net.residual && anchor.is_none() {
+            eprintln!("{path} corrects a play net's choices: the inner bot must end in net:PATH");
+            return None;
+        }
+        Some(E2eBot { net, kinds, margin, inner: crate::bots::by_name(inner, seed)?, anchor, walk: HistoryWalk::default() })
     }
 
     /// The body's output at this decision.
@@ -528,7 +557,7 @@ impl Bot for E2eBot {
 
     fn play(&mut self, view: &PlayerView, plays: &[Combo], can_pass: bool) -> Option<usize> {
         let own = self.inner.play(view, plays, can_pass);
-        if !self.kinds.play {
+        if !self.kinds.play && !self.kinds.copy {
             return own;
         }
         let cands = Candidates::new(view, plays, can_pass);
@@ -538,6 +567,20 @@ impl Bot for E2eBot {
         }
         let h = self.trunk(view, Kind::Play);
         let feats: Vec<Vec<u8>> = cands.features.chunks_exact(ACTION_DIM).map(cand_action).collect();
+        if self.kinds.copy {
+            let mut l: Vec<f32> = feats.iter().map(|c| self.net.policy(&h, c)).collect();
+            if let (true, Some(anchor)) = (self.net.residual, &self.anchor) {
+                // Plus the play net's log-probabilities, floored as in training.
+                let base = anchor.option_logits(view, &cands);
+                let top = base.iter().copied().fold(f32::MIN, f32::max);
+                let lse = top + base.iter().map(|x| (x - top).exp()).sum::<f32>().ln();
+                for (x, b) in l.iter_mut().zip(&base) {
+                    *x += self.net.lp_scale * (b - lse).max(-8.0);
+                }
+            }
+            let k = (0..l.len()).max_by(|&a, &b| l[a].total_cmp(&l[b])).unwrap_or(own_k);
+            return if k == own_k { own } else { cands.options[k] };
+        }
         let k = self.pick(&h, &feats, own_k);
         if k == own_k {
             own

@@ -31,7 +31,9 @@
 //!         n tokens × TOKEN_DIM bytes (the seat's history of this playout)
 //!         n records × RECORD_SIZE bytes
 //! record: u8 kind | u8 flags (1 = the option was forced by the generator:
-//!         the first decision of a branch) | u8 options there were (capped
+//!         the first decision of a branch; 8 = an option the bot did not
+//!         take and nobody played out, listed beside the one it took for a
+//!         learner that copies the bot: `--list`) | u8 options there were (capped
 //!         at 255) | u8 pass step | u16 group (0 = none; unique within the
 //!         game's round) | u16 history tokens seen
 //!         E_STATE_DIM bytes | CAND_DIM bytes | HIDDEN_DIM bytes
@@ -70,7 +72,7 @@ use crate::sim::{bomb_round, play_dealt_round, play_from, resume_from};
 use crate::types::*;
 use crate::view::PlayerView;
 
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 /// The decision's kind (one-hot, 8) and the call features.
 pub const CTX_DIM: usize = 8 + CALL_EXTRA_DIM;
 pub const E_STATE_DIM: usize = STATE_DIM + CTX_DIM;
@@ -264,6 +266,9 @@ pub struct E2eConfig {
     pub pass_alts: usize,
     /// Share of the decisions inside a branch that are recorded.
     pub inner_keep: f64,
+    /// Chance that a play decision of the game itself also records every
+    /// option the bot did not take (not played out; flag 8), as a group.
+    pub list: f64,
 }
 
 impl Default for E2eConfig {
@@ -277,6 +282,7 @@ impl Default for E2eConfig {
             play_alts: 2,
             pass_alts: 1,
             inner_keep: 0.25,
+            list: 0.0,
         }
     }
 }
@@ -579,6 +585,17 @@ impl Bot for Recorder {
                 }
             }
         }
+        if rec.group == 0 && self.main() && self.common.cfg.list > 0.0 && self.rng.gen_bool(self.common.cfg.list) {
+            // The options it turned down, for a learner that copies it.
+            rec.group = self.new_group();
+            for k in (0..cands.len()).filter(|&k| k != opt) {
+                let mut alt = self.rec(view, Kind::Play, cands.len(), 0, feat(k));
+                alt.group = rec.group;
+                self.teach(&mut alt, Some((&cands, k)));
+                alt.flags |= 1 | 8;
+                self.recs.push(alt);
+            }
+        }
         self.keep(rec, Some((&cands, opt)));
         choice
     }
@@ -802,7 +819,7 @@ pub fn run(cfg: &E2eConfig, w: impl Write) -> std::io::Result<E2eStats> {
 }
 
 /// The play net inside a bot name (`...:net:PATH` or `net:PATH`), if any.
-fn anchor_of(name: &str) -> Option<Arc<Net>> {
+pub fn anchor_of(name: &str) -> Option<Arc<Net>> {
     let at = name.rfind("net:")?;
     if at > 0 && !name[..at].ends_with(':') {
         return None;

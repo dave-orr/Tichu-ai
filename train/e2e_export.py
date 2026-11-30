@@ -24,7 +24,7 @@ import torch
 
 import e2e
 
-KEEP = ("tok_in.", "pos.", "cls", "attn.", "attn_norm.", "inp.", "blocks.", "value.", "q1.", "q2.")
+KEEP = ("tok_in.", "pos.", "cls", "attn.", "attn_norm.", "inp.", "blocks.", "value.", "q1.", "q2.", "lp_scale")
 
 
 def main():

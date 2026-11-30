@@ -169,6 +169,7 @@ pub fn bot_specs() -> Vec<String> {
     v.push(format!("search:{}", random_tnet()));
     v.push(format!("e2e:{}:h2", random_te2e()));
     v.push(format!("e2e~a@5:{}:heuristic", random_te2e()));
+    v.push(format!("e2e~c:{}:h2", random_te2e()));
     v
 }
 

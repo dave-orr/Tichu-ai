@@ -42,6 +42,8 @@ def main():
     ap.add_argument("--speed-games", type=int, default=60)
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--extra", default="", help="more arguments for train/e2e.py, in one string")
+    ap.add_argument("--pre", type=int, default=0, help="files to make first with --pre-bot, and train on before the others")
+    ap.add_argument("--pre-bot", default=BOT, help="the bot of those files (a cheap one to copy first)")
     ap.add_argument("--gen-extra", default="", help="more arguments for tichu e2edata, in one string (--play-alts 64 ...)")
     ap.add_argument("--device", default=None)
     args = ap.parse_args()
@@ -74,11 +76,13 @@ def main():
             os.remove(os.path.join(d, f))
 
     # 1. Which binary is fastest?
+    if len(args.tichu) == 1:
+        state["tichu"] = args.tichu[0]
     if state.get("tichu") not in args.tichu:
         speeds = {}
         for exe in args.tichu:
             tmp = os.path.join(d, "speed.tmp")
-            secs = run([exe, "e2edata", "--bot", args.bot, "--games", str(args.speed_games), "--seed", "999", "--out", tmp] + threads)
+            secs = run([exe, "e2edata", "--bot", args.bot, "--games", str(args.speed_games), "--seed", "999", "--out", tmp] + threads + args.gen_extra.split())
             os.remove(tmp)
             speeds[exe] = args.speed_games / secs
             say(f"speed: {exe} makes {speeds[exe]:.2f} games/s of data")
@@ -89,11 +93,12 @@ def main():
     say(f"using {exe}")
 
     # 2. Data.
-    def gen(name, games, seed):
+    def gen(name, games, seed, bot=None):
+        bot = bot or args.bot
         path = os.path.join(d, name)
         if not os.path.exists(path):
             out = os.path.join(d, "e2edata.txt")
-            secs = run([exe, "e2edata", "--bot", args.bot, "--games", str(games), "--seed", str(seed), "--out", path + ".tmp"] + threads + args.gen_extra.split(), out)
+            secs = run([exe, "e2edata", "--bot", bot, "--games", str(games), "--seed", str(seed), "--out", path + ".tmp"] + threads + args.gen_extra.split(), out)
             os.replace(path + ".tmp", path)
             m = re.search(r"wrote (\d+) records from \d+ games \((\d+) rounds, (\d+) playouts\)", open(out, encoding="utf-8", errors="replace").read())
             if m:
@@ -102,7 +107,8 @@ def main():
         return path
 
     val = gen("val.bin.gz", args.val_games, 1_000_001)
-    parts = [gen(f"part{i:03d}.bin.gz", args.games, i) for i in range(1, args.parts + 1)]
+    pre = [gen(f"pre{i:03d}.bin.gz", args.games, 500_000 + i, args.pre_bot) for i in range(1, args.pre + 1)]
+    parts = pre + [gen(f"part{i:03d}.bin.gz", args.games, i) for i in range(1, args.parts + 1)]
 
     # 3. Arms.
     rows = []
@@ -113,7 +119,7 @@ def main():
         done = os.path.join(d, f"{name}.done")
         if not os.path.exists(done):
             cmd = [sys.executable, os.path.join(HERE, "e2e.py")] + parts + ["--val", val, "--out", out, "--width", str(width),
-                   "--depth", str(depth), "--head", str(head), "--seq", str(seq), "--eval-every", str(max(1, args.parts // 5)), "--resume"]
+                   "--depth", str(depth), "--head", str(head), "--seq", str(seq), "--eval-every", str(max(1, len(parts) // 5)), "--resume"]
             if args.device:
                 cmd += ["--device", args.device]
             secs = run(cmd + args.extra.split() + more.split(), os.path.join(d, f"{name}.txt"))
@@ -139,7 +145,9 @@ def main():
             if "groups" in r:
                 line += f"; {r['groups']} branches: best option {r['agree']:.1%}, gain {r['gain']:+.1f} ± {r['gain_ci']:.1f}, R² {r['branch_r2']:.3f}"
             if "same_as_bot" in r:
-                line += f", policy head picks the bot's play {r['same_as_bot']:.1%}"
+                line += f"; policy head picks the bot's play {r['same_as_bot']:.1%}"
+            if "over_caught" in r:
+                line += f", {r['over_caught']:.1%} of the {r['over_n']} where it overruled its own net"
             say(line)
     say("done")
 

@@ -31,7 +31,7 @@ pub const NAMES: &[(&str, &str)] = &[
     ("eg:BOT", "BOT, but two-player endgames are solved exactly (e.g. eg:heuristic, eg:pimc20)"),
     ("calls:P:BOT", "BOT with call policy P: none, v1 (old heuristic rules), T = v2 Tichu threshold T + v2 Grand, sT = v2 Tichu only, TbN = each bomb counts N winners (default 1; 0b2 = bombs count double), g = v2 Grand only (calls:1:pimc20)"),
     ("callnet[@T][~F]:PATH:BOT", "BOT with Grand/Small Tichu calls from a learned call model (.tcall from train/calls.py): call when the predicted game-win gain is above T points (default 0); F = g (model Grand only) or s (model Small only)"),
-    ("e2e[~KINDS][@M]:PATH:BOT", "BOT with decisions from a one-net-for-everything model (.te2e from train/e2e_export.py) where its best option scores more than M points above BOT's own (default 0); KINDS = p plays (default), b bombs, g Grand, s Small, x pass, w wish, d Dragon gift, a all (e2e~pb@5:m.te2e:net:m.tnet)"),
+    ("e2e[~KINDS][@M]:PATH:BOT", "BOT with decisions from a one-net-for-everything model (.te2e from train/e2e_export.py) where its best option scores more than M points above BOT's own (default 0); KINDS = p plays (default), b bombs, g Grand, s Small, x pass, w wish, d Dragon gift, a all, c = plays by its copying head instead (e2e~pb@5:m.te2e:net:m.tnet)"),
     ("nocalls:BOT", "same as calls:none:BOT"),
     ("pass2[~F]:BOT", "BOT with v2 passing (F = only these rules: o opponents, m Mah Jong vs Grand, p partner; e.g. pass2~o:h2): low singletons odd left / even right, Mah Jong before a Grand, partner gets my best card unless a gift would make me a Tichu hand"),
     ("net:PATH", "learned policy (a .tnet model from train/) plays its top choice; h2 for calls, passes, bombs out of turn"),

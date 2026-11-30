@@ -47,6 +47,8 @@ usage:
                       (all=P sets every kind)
       --play-alts N   alternatives per branching play (default 2); --pass-alts N (default 1)
       --inner-keep P  share of the decisions inside a branch that are recorded (default 0.25)
+      --list P        chance that a play of the game also records the options the bot
+                      turned down, not played out (default 0; for a learner that copies it)
   tichu selfplay --out FILE [options]     export training records (see train/README.md)
       --bot NAME      bot in all four seats, and the label unless --q (default heuristic)
       --rounds N      rounds to play (default 10000)
@@ -285,6 +287,7 @@ fn main() {
             cfg.play_alts = args.num("play-alts").unwrap_or(cfg.play_alts);
             cfg.pass_alts = args.num("pass-alts").unwrap_or(cfg.pass_alts);
             cfg.inner_keep = args.num("inner-keep").unwrap_or(cfg.inner_keep);
+            cfg.list = args.num("list").unwrap_or(cfg.list);
             if let Some(spec) = flag("branch") {
                 if tichu_engine::e2e::parse_branch(&spec, &mut cfg.branch).is_none() {
                     eprintln!("--branch: expected KIND=P,... with kinds {} or all", tichu_engine::e2e::KIND_NAMES.join(", "));

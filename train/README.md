@@ -542,7 +542,39 @@ The next experiment (`runs/e2e-s3`) changes the setup instead of the amount:
   those examples are not asked to guess the cards. The net is always
   evaluated without them.
 
-Not built yet: the Rust bot that plays from this net, the win-chance
+Stage 3 result (192k rounds; 41,924 held-out plays with every option played
+out): the small net's top-scored play is -3.5 ± 1.1 points per decision
+against the bot's own, the wide net's -1.8 ± 1.1 (it was -5.9 at a fifth of
+the data), and same-deal R² 0.097 for both. In real games (`e2e:` bot below,
+500 deals) the wide net choosing every play is **-79.7 ± 12.2 per deal**
+against the bot without search: the held-out number changes one play and
+lets the bot finish, and in a game the errors compound. Overruling the bot
+only on a 60-point score gap is +2.3 ± 5.6.
+
+**Playing from the model.** `train/e2e_export.py m.pt m.te2e --probe
+val.bin.gz` writes a checkpoint with check decisions; the bot
+`e2e[~KINDS][@M]:m.te2e:BOT` (`src/bots/e2enet.rs`) verifies them on load
+and overrules BOT at the chosen kinds of decision when its best option
+scores more than M above BOT's own. `examples/e2e_probe.rs` prints the
+check.
+
+**Copying a player.** `e2edata --list P` also records, at that share of
+the game's plays, every option the bot turned down (flag 8: not played out).
+`--policy-weight` trains the option head's policy logit to put the bot's
+own play first among them, and `e2e~c:` plays that head's top option.
+`--residual` adds the logits to the data bot's play net's log-probabilities
+(times a learned scale), so the head starts as that net and learns only
+where the bot overrules it; the player then needs `...:net:PATH` inside
+BOT. A 512x4 net without history copying the bot without search from 34k
+rounds (9 minutes of training): its play 83.8% of the time, -18.9 ± 7.5 per
+deal against it (1000 deals).
+
+Stage 4 (`runs/e2e-s4`) copies the search bot, which overrules its play net
+at 11% of plays and is worth +17.7 per deal: 40 files of the bot without
+search first (`--pre`), then 40 of `label24/ep3` games, no branches, the
+card and bomb targets as before.
+
+Not built yet: the win-chance target, the win-chance
 target, the warm start from the current models, and the self-play loop.
 
 `cargo build --release --features mimalloc` swaps in the mimalloc allocator.

@@ -49,7 +49,9 @@ import torch.nn.functional as F
 
 HEADER = struct.Struct("<4s6I")
 BLOCK = struct.Struct("<IHHBB6hHH")
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
+# Version 2 files (before --list) read the same.
+READS = (2, 3)
 KINDS = ["grand", "small", "pass", "play", "bomb", "wish", "dragon"]
 SCALE = 100.0
 # Teacher log-probabilities below this are all "never".
@@ -70,7 +72,7 @@ class Data:
         for fi, path in enumerate(paths):
             buf = gzip.open(path, "rb").read()
             magic, version, fv, S, C, D, H = HEADER.unpack_from(buf, 0)
-            if magic != b"TE2E" or version != FORMAT_VERSION:
+            if magic != b"TE2E" or version not in READS:
                 raise ValueError(f"{path}: not a v{FORMAT_VERSION} e2edata file")
             d = dict(feature_version=fv, state_dim=S, cand_dim=C, token_dim=D, hidden_dim=H)
             if dims is not None and d != dims:
@@ -98,6 +100,9 @@ class Data:
         of = np.repeat(np.arange(len(B)), B[:, 14])
         self.kind = rows[:, 0].astype(np.int64)
         self.forced = (rows[:, 1] & 1).astype(bool)
+        # Options the bot turned down that nobody played out: they have no
+        # result of their own, only a place in the bot's ranking.
+        self.listed = (rows[:, 1] & 8).astype(bool)
         self.n_options = rows[:, 2].astype(np.int64)
         self.step = rows[:, 3].astype(np.int64)
         group = rows[:, 4].astype(np.int64) | (rows[:, 5].astype(np.int64) << 8)
@@ -127,10 +132,15 @@ class Data:
 
 
 class E2ENet(nn.Module):
-    def __init__(self, dims, width=512, depth=4, head=256, seq=128, seq_kind="gru", seq_layers=2, oracle=False):
+    def __init__(self, dims, width=512, depth=4, head=256, seq=128, seq_kind="gru", seq_layers=2, oracle=False, residual=False):
         super().__init__()
         S, C, D, H = dims["state_dim"], dims["cand_dim"], dims["token_dim"], dims["hidden_dim"]
-        self.arch = dict(width=width, depth=depth, head=head, seq=seq, seq_kind=seq_kind, seq_layers=seq_layers, oracle=oracle)
+        self.arch = dict(width=width, depth=depth, head=head, seq=seq, seq_kind=seq_kind, seq_layers=seq_layers, oracle=oracle, residual=residual)
+        # The copying head corrects the data bot's own log-probabilities
+        # (--residual) instead of standing alone.
+        self.residual = residual
+        # How sharply to trust those log-probabilities (learned).
+        self.lp_scale = nn.Parameter(torch.ones(()))
         self.seq = seq
         self.gru = nn.GRU(D, seq, batch_first=True) if seq and seq_kind == "gru" else None
         # Or attention over the tokens: every token can be looked up
@@ -206,7 +216,7 @@ class Batcher:
         self.n, self.dev, self.seq = len(data), dev, seq
         self.state, self.cand, self.hidden = T(data.state), T(data.cand), T(data.hidden)
         self.margin, self.first = T(data.margin) / SCALE, T(data.first)
-        self.forced, self.kind = T(data.forced), T(data.kind)
+        self.forced, self.kind, self.listed = T(data.forced), T(data.kind), T(data.listed)
         self.prefix, self.tok_off = T(data.prefix), T(data.tok_off)
         self.tokens = T(data.tokens) if seq else None
         self.has_tv, self.has_tlp = T(data.has_tv), T(data.has_tlp)
@@ -271,13 +281,17 @@ def losses(model, b, idx, args, oracle_p=0.0):
         ora = (F.one_hot(hid, 4)[:, :, 1:].flatten(1) * ~blind[:, None]).float()
     v, q, f_s, f_c, bel, lp, bm = model(s, c, toks, lens, ora)
     y, first, own = b.margin[idx], b.first[idx], ~b.forced[idx]
-    ql = F.mse_loss(q, y)
+    # Listed options were not played: they have no result.
+    real = ~b.listed[idx]
+    wr = real.float()
+    n_real = wr.sum().clamp(min=1)
+    ql = ((q - y) ** 2 * wr).sum() / n_real
     # V and the position's first-out are about the bot's own choice.
     w = own.float()
     n_own = w.sum().clamp(min=1)
     vl = ((v - y) ** 2 * w).sum() / n_own
-    fl = F.cross_entropy(f_c, first) + (F.cross_entropy(f_s, first, reduction="none") * w).sum() / n_own
-    m = (hid > 0) & blind[:, None]
+    fl = (F.cross_entropy(f_c, first, reduction="none") * wr).sum() / n_real + (F.cross_entropy(f_s, first, reduction="none") * w).sum() / n_own
+    m = (hid > 0) & (blind & real)[:, None]
     if m.any() and args.key_card_weight != 1.0:
         # The cards a player tracks (specials, aces, kings) are a fifth of
         # the deck: unweighted, the low cards drown them out.
@@ -287,9 +301,11 @@ def losses(model, b, idx, args, oracle_p=0.0):
     else:
         bl = F.cross_entropy(bel[m], hid[m] - 1) if m.any() else ql * 0
     # The teacher: its value where it gave one, its policy on plays.
-    wv, wp = b.has_tv[idx].float(), b.has_tlp[idx].float()
+    wv, wp = (b.has_tv[idx] & real).float(), b.has_tlp[idx].float()
     tl = ((v - b.teacher_v[idx]) ** 2 * wv).sum() / wv.sum().clamp(min=1)
     pl = (F.smooth_l1_loss(lp, b.teacher_lp[idx], reduction="none") * wp).sum() / wp.sum().clamp(min=1)
+    if model.residual:
+        pl = pl * 0
     rows = m.any(1)
     bo = F.binary_cross_entropy_with_logits(bm[rows], bomb_holders(hid[rows])) if rows.any() else ql * 0
     total = (args.q_weight * ql + args.value_weight * vl + args.first_weight * fl + args.belief_weight * bl
@@ -298,21 +314,35 @@ def losses(model, b, idx, args, oracle_p=0.0):
 
 
 def group_loss(model, b, rows):
-    """The luck-free signal: within a decision's tried options (same deal,
-    same position), the differences between the option scores should be the
-    differences between the results."""
+    """Two losses over whole decisions (a group: the option taken and the
+    others recorded there, same position). The luck-free one: among the
+    options that were played out on the same deal, the differences between
+    the option scores should be the differences between the results. And
+    the copying one: of all the group's options, the policy head should
+    put the bot's own (the one not forced) first."""
     table = b.groups[rows]
     m = table >= 0
     idx = table[m]
     s, c, toks, lens = b.get(idx)
-    q = model(s, c, toks, lens)[1]
-    Q = torch.zeros(table.shape, device=q.device)
-    Y = torch.zeros(table.shape, device=q.device)
-    Q[m], Y[m] = q, b.margin[idx]
-    n = m.sum(1, keepdim=True).float()
-    dq = (Q - (Q * m).sum(1, keepdim=True) / n) * m
-    dy = (Y - (Y * m).sum(1, keepdim=True) / n) * m
-    return ((dq - dy) ** 2).sum() / m.sum()
+    out = model(s, c, toks, lens)
+    Q = torch.zeros(table.shape, device=s.device)
+    Y = torch.zeros(table.shape, device=s.device)
+    Q[m], Y[m] = out[1], b.margin[idx]
+    played = torch.zeros_like(m)
+    played[m] = ~b.listed[idx]
+    n = played.sum(1, keepdim=True).float().clamp(min=1)
+    dq = (Q - (Q * played).sum(1, keepdim=True) / n) * played
+    dy = (Y - (Y * played).sum(1, keepdim=True) / n) * played
+    gl = ((dq - dy) ** 2).sum() / played.sum().clamp(min=1)
+    L = torch.full(table.shape, -1e9, device=s.device)
+    L[m] = out[5] + (model.lp_scale * b.teacher_lp[idx] if model.residual else 0)
+    own = torch.zeros_like(m)
+    own[m] = ~b.forced[idx]
+    plays = torch.zeros_like(m)
+    plays[m] = b.has_tlp[idx]
+    ok = (own.sum(1) == 1) & (plays | ~m).all(1)
+    pl = F.cross_entropy(L[ok], own[ok].float().argmax(1)) if ok.any() else gl * 0
+    return gl, pl
 
 
 @torch.no_grad()
@@ -325,7 +355,7 @@ def evaluate(model, data, dev, args):
         idx = torch.arange(i, min(i + 4096, len(data)), device=dev)
         s, c, toks, lens = b.get(idx)
         v, q, _, _, bel, plp, bm = model(s, c, toks, lens)
-        P.append(plp.cpu())
+        P.append((plp + model.lp_scale * b.teacher_lp[idx] if model.residual else plp).cpu())
         BP.append(torch.sigmoid(bm).cpu())
         BT.append(bomb_holders(b.hidden[idx].long()).cpu())
         V.append(v.cpu())
@@ -385,12 +415,19 @@ def evaluate(model, data, dev, args):
         mine = m[~data.forced[m]]
         if len(m) < 2 or len(mine) != 1:
             continue
+        st = stats.setdefault(int(data.kind[mine[0]]), dict(gain=[], hind=[], agree=[], same=[], over=[], sse=0.0, sst=0.0))
+        if data.has_tlp[m].all():
+            # Of all the recorded options, does the policy head put the bot's own first?
+            st["same"].append(float(m[int(np.argmax(P[m]))] == mine[0]))
+            # Where the data's bot overruled its own play net (a search did):
+            if m[int(np.argmax(data.teacher_lp[m]))] != mine[0]:
+                st["over"].append(st["same"][-1])
+        # The rest is about results: only the options that were played out.
+        m = m[~data.listed[m]]
+        if len(m) < 2:
+            continue
         y, q = data.margin[m], Q[m]
         pick = m[int(np.argmax(q))]
-        st = stats.setdefault(int(data.kind[mine[0]]), dict(gain=[], hind=[], agree=[], same=[], sse=0.0, sst=0.0))
-        if data.has_tlp[m].all():
-            # The data's bot took its policy's top option: does the policy head too?
-            st["same"].append(float(m[int(np.argmax(P[m]))] == mine[0]))
         st["gain"].append(data.margin[pick] - data.margin[mine[0]])
         st["hind"].append(y.max() - data.margin[mine[0]])
         st["agree"].append(float(data.margin[pick] == y.max()))
@@ -398,11 +435,14 @@ def evaluate(model, data, dev, args):
         st["sst"] += ((y - y.mean()) ** 2).sum()
     for k, st in stats.items():
         gain = np.array(st["gain"])
-        out.setdefault(KINDS[k], {}).update(
-            groups=len(gain), gain=gain.mean(), gain_ci=1.96 * gain.std() / max(1, len(gain)) ** 0.5,
-            hindsight=float(np.mean(st["hind"])), agree=float(np.mean(st["agree"])), branch_r2=1 - st["sse"] / max(st["sst"], 1e-9))
+        if len(gain):
+            out.setdefault(KINDS[k], {}).update(
+                groups=len(gain), gain=gain.mean(), gain_ci=1.96 * gain.std() / max(1, len(gain)) ** 0.5,
+                hindsight=float(np.mean(st["hind"])), agree=float(np.mean(st["agree"])), branch_r2=1 - st["sse"] / max(st["sst"], 1e-9))
         if st["same"]:
-            out[KINDS[k]].update(same_as_bot=float(np.mean(st["same"])))
+            out.setdefault(KINDS[k], {}).update(same_as_bot=float(np.mean(st["same"])), same_n=len(st["same"]))
+        if len(st["over"]) >= 20:
+            out[KINDS[k]].update(over_caught=float(np.mean(st["over"])), over_n=len(st["over"]))
     return {k: {a: (float(x) if not isinstance(x, int) else x) for a, x in v.items()} for k, v in out.items()}
 
 
@@ -424,7 +464,9 @@ def show(report):
             line += (f"; {r['groups']} branches: picks a best option {r['agree']:.0%}, gain {r['gain']:+.1f} ± {r['gain_ci']:.1f} "
                      f"(hindsight {r['hindsight']:+.1f}), R² {r['branch_r2']:.3f}")
         if "same_as_bot" in r:
-            line += f", policy head picks the bot's play {r['same_as_bot']:.0%}"
+            line += f"; policy head picks the bot's play {r['same_as_bot']:.1%} of {r.get('same_n', 0)}"
+        if "over_caught" in r:
+            line += f", and {r['over_caught']:.1%} of the {r['over_n']} where it overruled its own net"
         lines.append(line)
     return "\n".join(lines)
 
@@ -457,6 +499,10 @@ def main():
                     help="weight of the specials, aces and kings in the hidden-card loss (the other cards are 1)")
     ap.add_argument("--group-weight", type=float, default=0.0,
                     help="weight of the same-deal loss on branch groups (differences between options tried on one deal)")
+    ap.add_argument("--policy-weight", type=float, default=0.0,
+                    help="weight of the copying loss: of a play's recorded options, the policy head puts the bot's own first")
+    ap.add_argument("--residual", action="store_true",
+                    help="the copying head adds to the data bot's own log-probabilities, so it starts as that bot")
     ap.add_argument("--group-batch", type=int, default=256, help="decisions per step for it")
     ap.add_argument("--teacher-weight", type=float, default=1.0,
                     help="weight of matching the data's bot's own net (its value, and its policy on plays); 0 = results only")
@@ -473,7 +519,7 @@ def main():
     torch.manual_seed(args.seed)
     dev = torch.device(args.device)
     val = Data([args.val])
-    model = E2ENet(val.dims, args.width, args.depth, args.head, args.seq, args.seq_kind, args.seq_layers, args.oracle > 0).to(dev)
+    model = E2ENet(val.dims, args.width, args.depth, args.head, args.seq, args.seq_kind, args.seq_layers, args.oracle > 0, args.residual).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
     n_par = sum(p.numel() for p in model.parameters())
     print(f"{n_par} parameters, {model.arch}; held out: {len(val)} records from {val.rounds} rounds; on {dev}", flush=True)
@@ -496,10 +542,10 @@ def main():
             raise SystemExit(f"{path}: layout {data.dims}, expected {val.dims}")
         b = Batcher(data, dev, model.seq)
         perm = torch.randperm(len(data), device=dev, generator=gen)
-        tot = np.zeros(8)
+        tot = np.zeros(9)
         nb = 0
         n_steps = max(1, len(perm) // args.batch)
-        use_groups = args.group_weight > 0 and len(b.groups) > 0
+        use_groups = (args.group_weight > 0 or args.policy_weight > 0) and len(b.groups) > 0
         gperm = torch.randperm(len(b.groups), device=dev, generator=gen) if use_groups else None
         # Spread the groups over the file's steps, each used once.
         gb = max(1, min(args.group_batch, len(b.groups) // n_steps)) if use_groups else 0
@@ -509,13 +555,13 @@ def main():
             progress = (fi + i / max(1, len(perm))) / len(files)
             oracle_p = args.oracle * max(0.0, 1 - progress / max(args.oracle_until, 1e-9))
             loss, parts = losses(model, b, perm[i:i + args.batch], args, oracle_p)
-            gl = loss * 0
+            gl = cl = loss * 0
             if use_groups:
                 rows = gperm[nb * gb:(nb + 1) * gb]
                 if len(rows):
-                    gl = group_loss(model, b, rows)
-                    loss = loss + args.group_weight * gl
-            parts = parts + (gl,)
+                    gl, cl = group_loss(model, b, rows)
+                    loss = loss + args.group_weight * gl + args.policy_weight * cl
+            parts = parts + (gl, cl)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
@@ -525,11 +571,11 @@ def main():
         seen += len(data)
         del b
         line = dict(file=os.path.basename(path), records=seen, steps=steps, mins=(time.time() - t0) / 60,
-                    train=dict(zip(["q", "v", "first", "cards", "teacher_v", "teacher_policy", "bombs", "same_deal"], (tot / max(nb, 1)).tolist())))
+                    train=dict(zip(["q", "v", "first", "cards", "teacher_v", "teacher_policy", "bombs", "same_deal", "copy"], (tot / max(nb, 1)).tolist())))
         msg = (f"{fi + 1}/{len(files)} {line['file']}: {seen} records, {steps} steps, {line['mins']:.1f} min; "
                f"train loss Q {line['train']['q']:.3f} V {line['train']['v']:.3f} first {line['train']['first']:.3f} cards {line['train']['cards']:.3f} "
                f"teacher V {line['train']['teacher_v']:.3f} policy {line['train']['teacher_policy']:.3f} bombs {line['train']['bombs']:.3f} "
-               f"same deal {line['train']['same_deal']:.3f}")
+               f"same deal {line['train']['same_deal']:.3f} copy {line['train']['copy']:.3f}")
         if (fi + 1) % args.eval_every == 0 or fi + 1 == len(files):
             line["val"] = evaluate(model, val, dev, args)
             msg += "\n" + show(line["val"])
