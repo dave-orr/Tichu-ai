@@ -574,8 +574,7 @@ at 11% of plays and is worth +17.7 per deal: 40 files of the bot without
 search first (`--pre`), then 40 of `label24/ep3` games, no branches, the
 card and bomb targets as before.
 
-Not built yet: the win-chance target, the win-chance
-target, the warm start from the current models, and the self-play loop.
+Not built yet: the win-chance target, the warm start from the current models, and the self-play loop.
 
 `cargo build --release --features mimalloc` swaps in the mimalloc allocator.
 `examples/decision_census.rs` counts the decisions of each kind per round
