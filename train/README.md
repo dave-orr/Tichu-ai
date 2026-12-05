@@ -457,6 +457,43 @@ noisy (R² 0.02–0.05), so more labelling should still help, and labels should
 be redone when card play improves (they measure a call's worth given how
 these bots play).
 
+## Learned passing (Dec 2026)
+
+`tichu passlabel` → `train/passes.py` → `passnet[@T]:MODEL.tpass:BOT`.
+
+Labels come from the real deal: for every seat's pass, each other card of
+the hand is tried as the partner card (the bot's own two opponent cards
+kept, the other seats passing as the bot does) and the round is played out
+with the bot in every seat, calls included. One playout per candidate; the
+model (368 pass features → 256 → 128 → 1) learns the differences between a
+decision's candidates. The bot keeps the rule's pass unless another partner
+card is predicted to gain more than T points.
+
+`runs/pass1`: 48,000 rounds (192,000 pass decisions, 13 h) with
+`callnet~g:m3:callnet~s:m1:net:runs/v4/gen3.tnet` (the `best` bot without
+search). A partner card moves the result of the same deal by 176 points
+(sd), and the model explains 1.3% of that on held-out deals, which is
+enough:
+
+| held-out, per pass decision (T = 0) | decisions | gain over the rule's card |
+|---|---|---|
+| all | 28,800 | +6.2 ± 2.4 |
+| my team called Tichu/Grand | 15,444 | −1.6 ± 3.4 |
+| only the opponents called | 10,704 | +16.3 ± 4.2 |
+| nobody called | 2,652 | +10.5 ± 4.5 |
+
+In the arena, both partners passing with `runs/pass1/p1.tpass` against the
+same bot with h2's passing:
+
+| match | result | |
+|---|---|---|
+| no search, T = 0 / 5 / 10 | +9.6 ± 4.5 / +9.6 ± 4.4 / +10.1 ± 4.2 per deal | 4000 deals |
+| `passnet@5:…:best` vs `best` (search on) | +9.8 ± 9.0 per deal | 1000 deals |
+| no search, T = 5, full games | 55.3% ± 1.6 wins, +111.5 ± 30.3 per game | 1500 pairs |
+
+Not done yet: the two opponent cards, and a second round of labels with
+every seat passing by the model.
+
 ## Running the loop
 
 ```sh
