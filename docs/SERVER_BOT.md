@@ -10,14 +10,14 @@ moves). Games with AI seats aren't Elo-rated.
 `best[:NET]` (in `src/bots/mod.rs`) is:
 
 - card play: `search:NET`, the net's top 3 moves checked by 24 guessed deals
-  each, exact two-player endgames (NET defaults to `runs/v4/gen3.tnet`);
-- Grand Tichu: learned model `runs/calls3/m3.tcall`;
-- Small Tichu: learned model `runs/calls1/m1.tcall`;
+  each, exact two-player endgames (NET defaults to `nets/v4-gen3.tnet`);
+- Grand Tichu: learned model `nets/calls3-m3.tcall`;
+- Small Tichu: learned model `nets/calls1-m1.tcall`;
 - passing, bombs out of turn, the wish and the Dragon gift: h2's rules.
 
-The three model files (1.5 MB + 2 × 0.9 MB) live only on the desktop. A bot
-host needs copies of them and the `tichu` binary; nothing else (no Python,
-no GPU).
+The three model files (1.5 MB + 2 × 0.9 MB) are committed in `nets/`. A bot
+host needs a checkout and the `tichu` binary; nothing else (no Python, no
+GPU).
 
 ## Decision speed
 
