@@ -13,9 +13,11 @@ moves). Games with AI seats aren't Elo-rated.
   each, exact two-player endgames (NET defaults to `nets/v4-gen3.tnet`);
 - Grand Tichu: learned model `nets/calls3-m3.tcall`;
 - Small Tichu: learned model `nets/calls1-m1.tcall`;
-- passing, bombs out of turn, the wish and the Dragon gift: h2's rules.
+- passing: h2's rules, except the partner card, which a learned model
+  (`nets/pass1-p1.tpass`) picks when it predicts a gain of over 5 points;
+- bombs out of turn, the wish and the Dragon gift: h2's rules.
 
-The three model files (1.5 MB + 2 × 0.9 MB) are committed in `nets/`. A bot
+The four model files (1.5 MB + 2 × 0.9 MB + 0.5 MB) are committed in `nets/`. A bot
 host needs a checkout and the `tichu` binary; nothing else (no Python, no
 GPU).
 

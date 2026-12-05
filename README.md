@@ -133,8 +133,10 @@ Rough speed on 4 cores: ~4,000 heuristic-vs-heuristic rounds/s;
 `best` puts the strongest pieces together: card play by `search:` over the
 v4 gen3 net (`nets/v4-gen3.tnet`, from `runs/v4/gen3.tnet`), learned
 Grand Tichu calls (`nets/calls3-m3.tcall`) and learned Small Tichu calls
-(`nets/calls1-m1.tcall`); passing, bombs out of turn, the wish and the
-Dragon gift are h2's. `best:NET` swaps in another net. The three model
+(`nets/calls1-m1.tcall`), and the learned partner card of the pass
+(`nets/pass1-p1.tpass`, when it beats h2's by over 5 points; Dec 2026,
++9.8 ± 9.0 per deal over 1000 deals vs the same bot without it); the rest
+of passing, bombs out of turn, the wish and the Dragon gift are h2's. `best:NET` swaps in another net. The three model
 files `best` uses are committed in `nets/` (everything else trained stays in
 the desktop's `runs/`, not in git); paths are relative to the working
 directory.
