@@ -1,7 +1,13 @@
 name: CI
 
+# Runs on every PR. When all checks pass on a non-draft PR from a claude/*
+# branch, the auto-merge job squash-merges it and deletes the branch. To hold
+# a PR back, open it as a draft (or use a non-claude branch); CI still runs,
+# and marking it ready for review re-runs CI and merges once green.
+
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -65,3 +71,20 @@ jobs:
         run: scripts/ts-diff.sh 200
         env:
           TICHU_REPO: ${{ github.workspace }}/.ts-engine
+
+  auto-merge:
+    name: Auto-merge claude/* PRs
+    needs: [test, pipelines, ts-diff]
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft == false &&
+      startsWith(github.event.pull_request.head.ref, 'claude/')
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Squash-merge once green
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh pr merge --squash --delete-branch "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}"
