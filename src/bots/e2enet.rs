@@ -579,7 +579,9 @@ impl Bot for E2eBot {
                 }
             }
             let k = (0..l.len()).max_by(|&a, &b| l[a].total_cmp(&l[b])).unwrap_or(own_k);
-            return if k == own_k { own } else { cands.options[k] };
+            // The margin is in logits here: how much likelier the head must
+            // think its play than the inner bot's.
+            return if k == own_k || l[k] <= l[own_k] + self.margin { own } else { cands.options[k] };
         }
         let k = self.pick(&h, &feats, own_k);
         if k == own_k {
