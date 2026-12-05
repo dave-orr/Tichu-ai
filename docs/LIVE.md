@@ -63,24 +63,25 @@ Once (on the host):
    `echo "BOT_TOKEN=$(openssl rand -hex 24)" >> ~/tichu/server/.env`.
 2. Install Rust (`curl https://sh.rustup.rs -sSf | sh`), clone this repo next
    to `~/tichu`, and `cargo build --release`.
-3. Copy the model files the bot spec names from the desktop into the clone,
-   at the same paths. The default `best` (search on the v4 gen3 net plus the
-   learned Grand and Small calls; about 0.12 s a play on one core) needs
-   `runs/v4/gen3.tnet`, `runs/calls3/m3.tcall` and `runs/calls1/m1.tcall`
-   (about 3.3 MB together). `best:PATH` swaps the net, e.g.
-   `best:runs/dmc1/snap00190.tnet` for dmc1. (As nets alone gen3 is +4.4 ± 2.7
-   a deal vs the v4 start net, and dmc1 +0.3 ± 3.0; under search dmc1 and the
-   start net tie.)
-4. `pm2 start scripts/live.config.js && pm2 save`. The config reads
+3. Nothing to copy: the model files the default `best` needs (search on the
+   v4 gen3 net plus the learned Grand and Small calls; about 0.12 s a play on
+   one core) are committed in `nets/`. `best:PATH` swaps the net; a net that
+   isn't in `nets/` has to be copied to the host by hand.
+4. Run `~/tichu/scripts/deploy.sh`: it builds this checkout and starts it
+   under pm2 as `tichu-bot` (`scripts/live.config.js`, which reads
    `BOT_TOKEN` and `PORT` from `../tichu/server/.env`, so the secret lives in
-   one place; edit `BOT` in it to change the bot.
+   one place; `BOT_SPEC=...` on the deploy, or `BOT` in the config, picks
+   another bot).
 
 Logs: `pm2 logs tichu-bot`. Each seat logs when it joins and finishes, and
 anything odd: a move the server refused, or the shadow out of step with the
 server (both should never happen; they mean a bug in the bridge).
 
-To update: `git pull && cargo build --release && pm2 restart tichu-bot`.
-A restart abandons the seats it is playing (they can't be taken back over
+To update the bot (and the server, and the hand review's suggestions, which
+run this checkout's binary): `~/tichu/scripts/deploy.sh`. It pulls and
+builds both repos and restarts both processes. A new model only has to be
+committed to `nets/` and named in `src/bots/mod.rs` (`BEST_*`). A restart
+abandons the seats it is playing (they can't be taken back over
 mid-game yet), so do it between games. Restarting the *server* is fine: the
 bot reconnects its streams and carries on.
 

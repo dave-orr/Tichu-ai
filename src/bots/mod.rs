@@ -3,6 +3,7 @@
 
 pub mod calls;
 pub mod callnet;
+pub mod passnet;
 pub mod endgame;
 pub mod h2;
 pub mod heuristic;
@@ -29,26 +30,35 @@ pub const NAMES: &[(&str, &str)] = &[
     ("oracleN[@x]", "CHEATS (diagnostic): pimc that searches the real hands (oracle1, oracle20@0.1)"),
     ("eg:BOT", "BOT, but two-player endgames are solved exactly (e.g. eg:heuristic, eg:pimc20)"),
     ("calls:P:BOT", "BOT with call policy P: none, v1 (old heuristic rules), T = v2 Tichu threshold T + v2 Grand, sT = v2 Tichu only, TbN = each bomb counts N winners (default 1; 0b2 = bombs count double), g = v2 Grand only (calls:1:pimc20)"),
+    ("passnet[@T]:PATH:BOT", "BOT with its partner card chosen by a learned pass model (.tpass from train/passes.py): keeps BOT's pass unless another card is predicted to gain more than T points (default 0)"),
     ("callnet[@T][~F]:PATH:BOT", "BOT with Grand/Small Tichu calls from a learned call model (.tcall from train/calls.py): call when the predicted game-win gain is above T points (default 0); F = g (model Grand only) or s (model Small only)"),
     ("nocalls:BOT", "same as calls:none:BOT"),
     ("pass2[~F]:BOT", "BOT with v2 passing (F = only these rules: o opponents, m Mah Jong vs Grand, p partner; e.g. pass2~o:h2): low singletons odd left / even right, Mah Jong before a Grand, partner gets my best card unless a gift would make me a Tichu hand"),
     ("net:PATH", "learned policy (a .tnet model from train/) plays its top choice; h2 for calls, passes, bombs out of turn"),
     ("labelN[/FLAGS]:BOT", "the selfplay --q labeler as a player: best of N guessed deals with BOT rollouts, h2 for the rest; flags e = --exact-endgame, iK = --infer K (label10/ei4:net:m.tnet)"),
-    ("best[:NET]", "the strongest assembled player: learned Grand calls (runs/calls3/m3.tcall) and Small calls (runs/calls1/m1.tcall) on top of search:NET; NET defaults to runs/v4/gen3.tnet. Paths are relative to the working directory"),
+    ("best[:NET]", "the strongest assembled player: learned partner pass (nets/pass1-p1.tpass, threshold 5), learned Grand calls (nets/calls3-m3.tcall) and Small calls (nets/calls1-m1.tcall) on top of search:NET; NET defaults to nets/v4-gen3.tnet. Paths are relative to the working directory"),
     ("search:PATH", "the strongest bundled player: net:PATH plus search at every play (label24/ep3:net:PATH: 24 guessed deals over the net's top 3 moves, exact two-player endgames, keeps the net's move unless another is clearly ahead); about 0.1 s per play"),
     ("net@T:PATH", "net:PATH sampling its play from softmax(logits / T) instead of the top choice (net@0.5:m.tnet)"),
     ("vpimcN:PATH", "pimcN whose rollouts stop at my next turn and are scored by the model's value head"),
 ];
 
-/// Card-play net and call models behind `best` (the desktop's run directories,
-/// not in git). Swap the net with `best:PATH`.
-pub const BEST_NET: &str = "runs/v4/gen3.tnet";
-pub const BEST_GRAND: &str = "runs/calls3/m3.tcall";
-pub const BEST_SMALL: &str = "runs/calls1/m1.tcall";
+/// Card-play net and call models behind `best`, committed under `nets/` so a
+/// checkout (the live server's included) has them after `git pull`; see
+/// nets/README.md for where each came from. Swap the net with `best:PATH`.
+pub const BEST_NET: &str = "nets/v4-gen3.tnet";
+pub const BEST_GRAND: &str = "nets/calls3-m3.tcall";
+pub const BEST_SMALL: &str = "nets/calls1-m1.tcall";
+pub const BEST_PASS: &str = "nets/pass1-p1.tpass";
+/// Points a learned partner card must be predicted to gain over h2's before
+/// `best` passes it instead (train/README, "Learned passing").
+pub const BEST_PASS_THRESHOLD: u32 = 5;
 
 /// The full bot name `best[:NET]` stands for.
 pub fn best_spec(net: Option<&str>) -> String {
-    format!("callnet~g:{BEST_GRAND}:callnet~s:{BEST_SMALL}:search:{}", net.unwrap_or(BEST_NET))
+    format!(
+        "passnet@{BEST_PASS_THRESHOLD}:{BEST_PASS}:callnet~g:{BEST_GRAND}:callnet~s:{BEST_SMALL}:search:{}",
+        net.unwrap_or(BEST_NET)
+    )
 }
 
 /// Construct a bundled bot by name.
@@ -71,6 +81,7 @@ pub fn by_name(name: &str, seed: u64) -> Option<Box<dyn Bot>> {
             Some(Box::new(passing::PassBot::new(cfg, by_name(inner, seed)?)))
         }
         _ if name.starts_with("callnet") => Some(Box::new(callnet::CallNetBot::by_name(name, seed)?)),
+        _ if name.starts_with("passnet") => Some(Box::new(passnet::PassNetBot::by_name(name, seed)?)),
         _ if name.starts_with("calls:") => {
             let (policy, inner) = name[6..].split_once(':')?;
             Some(Box::new(CallsBot::new(CallPolicy::parse(policy)?, by_name(inner, seed)?)))
