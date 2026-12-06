@@ -1,0 +1,149 @@
+# dnet: three deep nets plus search
+
+This is the setup from the "Tichu AI network design" slide, built in full:
+a player net, a critic, a deal sampler, a wider teacher for the player, and
+a search that uses all three. It sits beside the older pipeline in
+`train/` (the 409k-weight `net:` models, `search:`, `best`) and shares
+nothing with it except the rules engine.
+
+```
+tichu dselfplay ──► chunks/*.rec/.opt ──► train.py critic / teacher / player / sampler ──► current/*.dnet
+       ▲                                                                                      │
+       └──────────────────────── dnet:current/player.dnet ◄──────────────────────────────────┘
+                                 dsearch:current (player + critic + sampler)
+```
+
+`loop.py` runs that cycle: self-play on the CPU and training on the GPU, at
+the same time.
+
+## The nets
+
+All inputs are binary flags (`src/dnet/feat.rs`). A residual block is layer
+norm, dense, ReLU, dense, add back to its input. No attention or
+convolution.
+
+| | weights | input | outputs |
+|---|---|---|---|
+| player | 5.40M | 1664 view flags → dense 512 → 8 blocks → layer norm | move score (per legal move, 192 flags each: trunk → 256 + move → 256, add, ReLU, 256 → 256, ReLU, → 1); call gain (512 → 1); who holds each hidden card (512 → 3 × 56); aux (512 → 11: round value, first out, double win, who holds a bomb) |
+| teacher | 19.08M | the player at 1024 wide | same; training only |
+| critic | 5.46M | 1664 + 576 flags (the view plus the other three hands) → 512 → 8 blocks | margin as 61 bins, -600..+600 (512 → 61); margin if calling or not (2 × 61), first out (4), double win (3) |
+| sampler | 21.73M | 1664 view flags → 1024, plus the other seats' last 14 actions (3 × 14 × 64 flags: dense 128, ReLU, sum per seat, 384 → 1024), added → 8 blocks of 1024 → norm, dense 512 | per question, 4 blocks of 512 over (context + learned vectors for the question and for every answer so far) → 20 logits: who holds the next card (3), or which rank was passed (17) |
+
+The view (1664 flags, exactly the slide's count): my hand, the unseen cards,
+the cards played; what I passed to and received from each seat; both game
+scores; per seat cards left, out order, call, captured points; what is
+being decided (Grand, Small, card for each seat, play, bomb, wish, Dragon);
+the trick (kind, rank, length, points, holder); what each other seat passed
+on while an opponent held the trick; unseen cards per rank; my bombs; and
+the last 14 actions (my last 2 and 4 from each other seat). A move (192
+flags): its type, combo kind, rank, length, the cards used and the cards
+left, how many unseen ranks could beat it, whether it goes out, fulfils the
+wish, its points, the Dragon's recipient, and whose trick it takes. The
+layouts are documented at the top of `feat.rs`.
+
+The sampler asks up to 48 questions per deal: who holds each hidden card
+(42 at most), then which rank each of the other three seats passed to each
+other (6). It knows the cards I passed and which seat holds them. Its
+answers are masked to what is possible (seats with room left; ranks the
+receiving seat has held since the pass).
+
+## Decisions
+
+Every decision goes through the player net, so one net covers all of them:
+plays and passes, bombs out of turn (no bomb is an option), the wish (none
+or a rank), the Dragon gift (two options), and the pass, one card at a time
+(to the partner, then the next seat, then the previous one). Tichu and
+Grand calls use the call head: call when the predicted gain is above 0.
+
+`src/dnet/step.rs` turns a round into this sequence of questions with the
+simulator's schedule (it replays h2 rounds move for move identically, a
+unit test checks that), so many rounds or rollouts can share one batched
+forward pass per step.
+
+## Search (`dsearch:DIR`)
+
+For plays, wishes and Dragon gifts with more than one option: the net's top
+6 moves; 48 deals drawn from the sampler, keeping up to 32 distinct ones (a
+second draw if needed); each move played on each deal, then 6 more
+decisions with the player net in every seat; the position reached scored
+by the critic from the mover's seat (or the real margin if the round
+ended). The best mean wins. Three threads, each running its rollouts in
+lockstep. Calls, card passing and bombs out of turn skip search.
+
+`dsearchK/D/H:DIR` changes the 6 / 32 / 6. Without `DIR/sampler.dnet`, the
+player's card-holding head guesses the hands (the slide's "backup sampler")
+and `passfill` guesses the passes.
+
+Speed, this repo's 4-core cloud box with untrained full-size models
+(`cargo run --release --example decision_time -- dsearch:DIR h2 2`): plays
+156 ms on average, max 274 ms; forced plays, calls and passes under 10 ms.
+About the same as `best` today, and CPU only, so the live server can run it.
+
+## Training
+
+What the slide doesn't say is how the nets learn. Here:
+
+- **Self-play** (`tichu dselfplay`): the player net in all four seats,
+  ε-greedy (`--explore`, default 0.03 in the loop), with calls flipped at
+  random (`--call-explore` 0.1) so the critic sees both sides of a call. The
+  first chunk is played by h2. Each decision with a choice is one record
+  (888 bytes plus 24 per option) that feeds all four trainers.
+- **Critic**: cross-entropy of the final margin's bin, from the real deal;
+  on call decisions also the margin under the choice made (call / no call);
+  first out; double win.
+- **Teacher and player**: move scores regress onto the round's final
+  margin (Deep Monte Carlo, units of 100 points), as in `train/dmc.py`; on
+  the h2 warm-up chunks they also imitate h2's choice (`--bc`, so the first
+  net starts near h2 rather than random). The call head regresses onto the
+  critic's (value if calling − value if not). Aux heads and the card-holding
+  head are supervised from the real deal. The player also matches the
+  teacher's scores on every option (distillation, `--distill`).
+- **Sampler**: teacher-forced on the real deal, question by question.
+
+Search is used only at play time. Search labels (`selfplay --q` in the old
+pipeline) would be the next thing to add if Monte Carlo targets plateau,
+as they did for `dmc1`.
+
+## Running it
+
+```sh
+cargo build --release
+python train/dnet/loop.py --dir runs/dnet --chunks 200
+# watch: runs/dnet/log.txt; play: tichu arena dsearch:runs/dnet/current best --rounds 1000
+```
+
+Defaults: 10,000 rounds per chunk, train on the newest 4 chunks, about 2
+samples per new record per model, batch 512 (sampler 128), lr 2e-4, mixed
+precision on the GPU. Every 5 chunks it evaluates the player against h2
+(2000 deals) and the search bot against the player (200 deals), and keeps
+the models in `snaps/`. Stop and re-run to resume. `--small` runs tiny
+models for a smoke test; `scripts/check-dnet.sh` is the CI check.
+
+Single steps:
+
+```sh
+T=target/release/tichu
+$T dselfplay --actor h2 --rounds 10000 --out data/d0            # or --actor dnet:PLAYER.dnet --explore 0.03
+python train/dnet/train.py critic  --data data --out ck/critic.pt --export cur/critic.dnet
+python train/dnet/train.py teacher --data data --critic ck/critic.pt --out ck/teacher.pt
+python train/dnet/train.py player  --data data --critic ck/critic.pt --teacher ck/teacher.pt --out ck/player.pt --export cur/player.dnet
+python train/dnet/train.py sampler --data data --out ck/sampler.pt --export cur/sampler.dnet
+$T arena dsearch:cur dnet:cur/player.dnet --rounds 200
+```
+
+## On the desktop (RTX 2070 Super, 8 GB; Ryzen 7 3700X)
+
+Expected, from measurements here and the sizes above (not yet run there):
+
+- Self-play with the full-size player: 307 rounds/s on 4 cores here, so
+  roughly 800–1,000 rounds/s on 16 threads, versus 53–58 for `dmc.py`
+  with the small net. A 10,000-round chunk is about 10–15 s of play plus the
+  h2 warm-up chunk (h2 itself runs about 100 rounds/s).
+- Records: about 66 per round, ~1 KB each, so a chunk is ~0.7 GB on disk
+  and the 4-chunk window ~2.7 GB of RAM. Lower `--chunk-rounds` or
+  `--window` if memory is short.
+- Training: all four models fit in 8 GB with room to spare (weights plus
+  Adam state are well under 1 GB). The sampler is the slowest (48
+  questions per record); with fp16 expect a few minutes per chunk for it
+  and less for the others, so training, not self-play, sets the pace. Use
+  `--sampler-every 2` to halve its share.

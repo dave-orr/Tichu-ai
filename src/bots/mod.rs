@@ -39,6 +39,8 @@ pub const NAMES: &[(&str, &str)] = &[
     ("best[:NET]", "the strongest assembled player: learned partner pass (nets/pass1-p1.tpass, threshold 5), learned Grand calls (nets/calls3-m3.tcall) and Small calls (nets/calls1-m1.tcall) on top of search:NET; NET defaults to nets/v4-gen3.tnet. Paths are relative to the working directory"),
     ("search:PATH", "the strongest bundled player: net:PATH plus search at every play (label24/ep3:net:PATH: 24 guessed deals over the net's top 3 moves, exact two-player endgames, keeps the net's move unless another is clearly ahead); about 0.1 s per play"),
     ("net@T:PATH", "net:PATH sampling its play from softmax(logits / T) instead of the top choice (net@0.5:m.tnet)"),
+    ("dnet:PATH", "deep player net (a .dnet from train/dnet/) makes every decision: calls, passes, plays, bombs, wish, Dragon; no search"),
+    ("dsearch[K/D/H]:DIR", "DIR/player.dnet plus search for plays, wishes and Dragon gifts: the net's top K moves (6) on D guessed deals (32, from DIR/sampler.dnet) played H decisions ahead (6) and scored by DIR/critic.dnet; 3 threads"),
     ("vpimcN:PATH", "pimcN whose rollouts stop at my next turn and are scored by the model's value head"),
 ];
 
@@ -87,6 +89,23 @@ pub fn by_name(name: &str, seed: u64) -> Option<Box<dyn Bot>> {
             Some(Box::new(CallsBot::new(CallPolicy::parse(policy)?, by_name(inner, seed)?)))
         }
         _ if name.starts_with("net:") || name.starts_with("net@") || name.starts_with("vpimc") => net::by_name(name, seed),
+        _ if name.starts_with("dnet:") => match crate::dnet::agent::DnetBot::new(&name[5..]) {
+            Ok(b) => Some(Box::new(b)),
+            Err(e) => {
+                eprintln!("{e}");
+                None
+            }
+        },
+        _ if name.starts_with("dsearch") => {
+            let (cfg, dir) = crate::dnet::search::parse_spec(name)?;
+            match crate::dnet::search::DsearchBot::new(&dir, cfg, seed) {
+                Ok(b) => Some(Box::new(b)),
+                Err(e) => {
+                    eprintln!("{e}");
+                    None
+                }
+            }
+        }
         _ if name.starts_with("search:") => crate::selfplay::LabelerBot::by_name(&format!("label24/ep3:net:{}", &name[7..]), seed),
         _ if name.starts_with("label") => crate::selfplay::LabelerBot::by_name(name, seed),
         _ if name.starts_with("eg:") => Some(Box::new(EndgameBot::new(by_name(&name[3..], seed)?))),

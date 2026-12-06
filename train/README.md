@@ -1,5 +1,8 @@
 # Training learned bots
 
+(The three-net setup from the network design slide, with its own features,
+self-play and loop, is in [dnet/README.md](dnet/README.md).)
+
 Self-play in Rust, training in PyTorch, inference back in Rust, judged with
 `tichu arena`. Only card play is learned; calls, passing, out-of-turn bombs,
 wishes and the Dragon stay with the heuristic.

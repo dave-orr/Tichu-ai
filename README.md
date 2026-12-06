@@ -50,6 +50,7 @@ heuristic vs random  (2000 deals)
 | `src/replay.rs`, `viewer/` | game logs and the visual replay viewer (see below) |
 | `src/live.rs`, `tichu live` | plays on the real server (tichu.squidbox.com) through its AI API: claims open AI seats and replays each round through the engine so the bot gets its usual `PlayerView`; see [docs/LIVE.md](docs/LIVE.md) |
 | `src/analyze.rs`, `tichu analyze` | a bot's second opinion on a real hand: reads one server round log on stdin and prints what the bot would have done at each decision (passes, on-turn plays, the wish, the Dragon gift), from each seat's own view. dave-orr/tichu's hand review runs it for its AI suggestions; see [docs/LIVE.md](docs/LIVE.md#hand-review-suggestions) |
+| `src/dnet/`, `train/dnet/` | the "network design" slide built in full: a 5.4M-weight player net that makes every decision, a critic that sees all four hands, an autoregressive deal sampler, and a search over them (`dnet:`, `dsearch:`); self-play, training and the loop are in [train/dnet/README.md](train/dnet/README.md) |
 | `src/llm/`, `examples/llm_match.rs` | Claude as a player (via `claude -p` on a subscription) and a resumable Claude-vs-bot match; see [docs/LLM_MATCH.md](docs/LLM_MATCH.md) |
 
 ## Writing a bot
@@ -238,6 +239,7 @@ the Phoenix the other card's rank.
 | `invariants.rs` | at every decision of whole random/heuristic/h2 rounds: cards conserved, every offered play and bomb accepted, views hide exactly the other hands, `sample_hands` and `from_view` consistent with the real state |
 | `bots.rs` | every bundled bot spec (`tests/common/mod.rs`) plays legal rounds and is deterministic given its seed; bot names parse or are rejected; bad `.tnet` files are refused |
 | `arena.rs` | results independent of the thread count, duplicate mirror matches exactly even, swapping sides negates |
+| `dnet.rs` | deep-net self-play records are consistent (options, margins, sampler masks), model files load and verify, feature sizes pinned |
 | `formats.rs` | game logs round-trip through JSON and the engine (including an old LLM-match log in `tests/fixtures/`), card/action JSON, feature bytes pinned to `FEATURE_VERSION`, self-play records |
 | `replay.rs`, `cli.rs` | the replay builder; each `tichu` subcommand |
 
@@ -252,8 +254,9 @@ Pipeline checks, each a script:
 scripts/check-viewer-wasm.sh    # viewer/replay.wasm builds the same replays as tichu replay (else run build-viewer-wasm.sh)
 scripts/check-llm-match.sh      # llm_match via scripts/fake-claude.sh: play, usage-limit exit, resume, report
 scripts/check-training.sh [PY]  # selfplay -> train/tichu_data.py -> train.py -> net: bot (train step needs PyTorch)
+scripts/check-dnet.sh [PY]      # dselfplay -> train/dnet (all four models, loop.py) -> dnet:/dsearch: bots (needs PyTorch)
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs `cargo test`, these three,
+GitHub Actions (`.github/workflows/ci.yml`) runs `cargo test`, these four,
 and `scripts/ts-diff.sh 200` against dave-orr/tichu on every PR and push to
 main.

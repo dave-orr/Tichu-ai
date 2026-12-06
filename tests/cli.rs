@@ -120,3 +120,18 @@ fn analyze_reads_a_round_log_on_stdin() {
     child.stdin.take().unwrap().write_all(b"{}").unwrap();
     assert_eq!(child.wait_with_output().unwrap().status.code(), Some(1));
 }
+
+#[test]
+fn dnet_init_and_dselfplay_write_their_files() {
+    let dir = common::temp_path("cli-dnet");
+    let d = dir.to_str().unwrap();
+    ok(&["dnet-init", "--out", d, "--width", "8"]);
+    let actor = format!("dnet:{d}/player.dnet");
+    let prefix = format!("{d}/c0");
+    let out = ok(&["dselfplay", "--actor", &actor, "--out", &prefix, "--rounds", "3", "--threads", "1"]);
+    assert!(out.contains("from 3 rounds"), "{out}");
+    let rec = std::fs::read(format!("{prefix}.rec")).unwrap();
+    assert!(!rec.is_empty() && rec.len() % tichu_engine::dnet::selfplay::REC_BYTES == 0);
+    assert!(!tichu(&["dselfplay", "--actor", "nope", "--out", &prefix, "--rounds", "1"]).status.success());
+    std::fs::remove_dir_all(dir).ok();
+}

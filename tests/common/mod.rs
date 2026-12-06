@@ -28,6 +28,21 @@ pub fn random_tnet() -> &'static str {
     })
 }
 
+/// A directory with small random dnet models (player, critic, sampler),
+/// written once per test binary.
+pub fn random_dnet_dir() -> &'static str {
+    static PATH: OnceLock<String> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let dir = temp_path("dnet");
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_str().unwrap().to_string();
+        for (k, kind) in ["player", "critic", "sampler"].iter().enumerate() {
+            tichu_engine::dnet::nn::write_random(&format!("{d}/{kind}.dnet"), kind, 16, 1, 7 + k as u64).unwrap();
+        }
+        d
+    })
+}
+
 /// A `.tnet` file with a 16-wide trunk and 8-wide heads, random weights.
 pub fn tnet_bytes(seed: u64, with_weights: bool) -> Vec<u8> {
     tnet_with_header(seed, with_weights, |_| {})
@@ -96,6 +111,8 @@ pub fn bot_specs() -> Vec<String> {
     v.push(format!("vpimc2:{}", random_tnet()));
     v.push(format!("label2/p3:net:{}", random_tnet()));
     v.push(format!("search:{}", random_tnet()));
+    v.push(format!("dnet:{}/player.dnet", random_dnet_dir()));
+    v.push(format!("dsearch3/4/2:{}", random_dnet_dir()));
     v
 }
 
