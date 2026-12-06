@@ -94,8 +94,11 @@ What the slide doesn't say is how the nets learn. Here:
 - **Teacher and player**: move scores regress onto the round's final
   margin (Deep Monte Carlo, units of 100 points), as in `train/dmc.py`; on
   the h2 warm-up chunks they also imitate h2's choice (`--bc`, so the first
-  net starts near h2 rather than random). The call head regresses onto the
-  critic's (value if calling − value if not). Aux heads and the card-holding
+  net starts near h2 rather than random), and the call head imitates h2's
+  calls. On the net's own chunks the call head regresses onto the critic's
+  (value if calling − value if not); h2's records can't be used for that,
+  since h2 calls only strong hands and the critic would learn that calling
+  pays. Aux heads and the card-holding
   head are supervised from the real deal. The player also matches the
   teacher's scores on every option (distillation, `--distill`).
 - **Sampler**: teacher-forced on the real deal, question by question.

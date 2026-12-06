@@ -130,8 +130,18 @@ def player_loss(model, buf, idx, dev, critic=None, teacher=None, distill=1.0, bc
             stats["q"].append(played.detach().cpu())
             stats["qm"].append(margin[torch.from_numpy(mv).to(dev)].cpu())
     call = r["kind"] <= SMALL
-    if critic is not None and call.any():
-        ci = np.nonzero(call)[0]
+    rule_call = call & ((r["explored"] & 2) != 0)
+    if bc > 0 and rule_call.any():
+        # A rule bot's calls are imitated, not valued: it calls only strong
+        # hands, so the critic's call / no-call values on its records are
+        # biased towards calling. The gain (units of 100 points) is the logit.
+        ci = np.nonzero(rule_call)[0]
+        pred = model.call(trunk[torch.from_numpy(ci).to(dev)]).squeeze(-1).float()
+        tgt = torch.from_numpy((r["chosen"][ci] == 1).astype(np.float32)).to(dev)
+        loss = loss + bc * F.binary_cross_entropy_with_logits(4.0 * pred, tgt)
+    net_call = call & ~rule_call
+    if critic is not None and net_call.any():
+        ci = np.nonzero(net_call)[0]
         tgt = call_targets(critic, buf, idx[ci], dev)
         pred = model.call(trunk[torch.from_numpy(ci).to(dev)]).squeeze(-1).float()
         loss = loss + F.mse_loss(pred, tgt)
