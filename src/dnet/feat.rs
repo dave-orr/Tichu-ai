@@ -14,31 +14,36 @@
 //!     0  hand 56 · unseen 56 · played 56
 //!   168  my pass per rel seat 1..3: rank class 17 + "already played" (54);
 //!        what I received from rel seat 1..3: rank class 17 (51)
-//!   273  scores: my team ≥ t, their team ≥ t, t = -400..1000 by 100 (30)
-//!   303  per rel seat 0..3 (34 each): cards left 0..14, out order 0..4,
-//!        call none/small/grand, played a card, grand decided,
-//!        captured points <0, ≥5, ≥10, ≥20, ≥30, ≥50, ≥75, ≥100; won a trick
-//!   439  decision: phase (grand window, passing, playing), kind (9),
+//!   273  scores: my team ≥ t, their team ≥ t, t = -200, 0, 200, 400,
+//!        600..1000 by 100 (18)
+//!   291  per rel seat 0..3 (33 each): cards left 0..14, out order 0..4,
+//!        call none/small/grand, played a card, captured points <0, ≥5,
+//!        ≥10, ≥20, ≥30, ≥50, ≥75, ≥100; won a trick
+//!   423  decision: phase (grand window, passing, playing), kind (9),
 //!        wish none / 2..14 (14), wish pending, countdown, leading,
 //!        may still call Small (30)
-//!   469  trick: kind 8 + none, rank 0..15 + half, length 1..14,
-//!        points <0 ≥5 ≥10 ≥20 ≥30 ≥50, holder rel 4, passes 1..3 (54)
-//!   523  passed on (rel seat 1..3 × single/pair/triple/straight × trick
+//!   453  trick: kind 8 + none, rank 0..15 + half, length 1..14,
+//!        points <0 ≥5 ≥10 ≥20 ≥30 ≥50, holder rel 4 (51)
+//!   504  passed on (rel seat 1..3 × single/pair/triple/straight × trick
 //!        rank 0..15) while an opponent of theirs held the trick (192)
-//!   715  unseen cards per rank ≥1..≥4 (52); I hold a four of a kind,
+//!   696  unseen cards per rank ≥1..≥4 (52); I hold a four of a kind,
 //!        a straight flush (2)
+//!   750  hints (h2's plan of my hand, the unseen cards as opponents):
+//!        fewest combos to go out ≤1..≤8, bosses ≥1..≥3, ways to regain
+//!        the lead ≥1 ≥2, losers ≥1 ≥2 ≥3 ≥5, a clear path out, the trick
+//!        on the table can still be beaten (19)
 //!   769  history: my last 2 actions, then the last 4 of rel seats 1, 2, 3
 //!        (14 tokens × 64 = 896)
-//!  1665  (one spare flag is dropped: the layout below stops at 1664)
 //! ```
 
+use crate::bots::h2;
 use crate::combinations::identify_combo;
 use crate::engine::{Action, GameState};
 use crate::scoring::total_points;
 use crate::types::*;
 use crate::view::PlayerView;
 
-pub const DFEATURE_VERSION: u32 = 1;
+pub const DFEATURE_VERSION: u32 = 2;
 pub const STATE_DIM: usize = 1664;
 pub const MOVE_DIM: usize = 192;
 pub const HAND_DIM: usize = 192;
@@ -475,8 +480,7 @@ impl<'a> Ctx<'a> {
     }
 }
 
-const SCORE_TS: [f32; 15] =
-    [-400.0, -300.0, -200.0, -100.0, 0.0, 100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0, 800.0, 900.0, 1000.0];
+const SCORE_TS: [f32; 9] = [-200.0, 0.0, 200.0, 400.0, 600.0, 700.0, 800.0, 900.0, 1000.0];
 const CAPTURE_TS: [f32; 7] = [5.0, 10.0, 20.0, 30.0, 50.0, 75.0, 100.0];
 
 pub fn encode_state(ctx: &Ctx) -> Bits {
@@ -506,7 +510,6 @@ pub fn encode_state(ctx: &Ctx) -> Bits {
         b.one_hot(Some(p.out_order as usize), 5);
         b.one_hot(Some(p.tichu as usize), 3);
         b.bit(p.has_played_first_card);
-        b.bit(p.grand_decided);
         points_flags(&mut b, p.captured_points, &CAPTURE_TS);
         b.bit(p.trick_count > 0);
     }
@@ -538,7 +541,6 @@ pub fn encode_state(ctx: &Ctx) -> Bits {
     b.one_hot(v.current_trick.as_ref().map(|t| t.length.clamp(1, 14) - 1), 14);
     points_flags(&mut b, v.trick_points(), &POINT_TS[..5]);
     b.one_hot(v.last_played_by.map(|s| ctx.rel(s)), 4);
-    b.one_hot(if v.pass_count == 0 { None } else { Some(v.pass_count.min(3) - 1) }, 3);
     // Passed on.
     for r in 1..4 {
         for k in 0..4 {
@@ -555,6 +557,17 @@ pub fn encode_state(ctx: &Ctx) -> Bits {
     let hc = rank_counts(hand);
     b.bit((2..=14).any(|r| hc[r] == 4));
     b.bit(has_straight_flush(hand));
+    // Hints: how my hand plays out (h2's plan, the unseen cards as opponents).
+    let mine = h2::Counts::of(v.hand.iter().copied());
+    let uc = h2::Counts::of(unseen.cards());
+    let cost = h2::cost(&mine);
+    let plan = h2::plan(&mine, &uc, cost);
+    b.thermo(-(cost as f32), &[-1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0, -8.0]);
+    b.thermo(plan.lead_bosses as f32, &[1.0, 2.0, 3.0]);
+    b.thermo(plan.regain as f32, &[1.0, 2.0]);
+    b.thermo(plan.losers as f32, &[1.0, 2.0, 3.0, 5.0]);
+    b.bit(h2::clear_path(&mine, &uc));
+    b.bit(v.current_trick.as_ref().is_some_and(|t| h2::could_beat(&h2::rcombo(t), &uc)));
     // History.
     for t in last_n(&ctx.walk.tokens[0], 2) {
         push_token(&mut b, t);
@@ -573,6 +586,7 @@ pub fn encode_state(ctx: &Ctx) -> Bits {
 
 /// What every move of one decision shares: unseen cards by rank.
 pub struct MoveCtx {
+    unseen: h2::Counts,
     unseen_counts: [u8; 15],
     phoenix_unseen: bool,
     dragon_unseen: bool,
@@ -583,6 +597,7 @@ impl MoveCtx {
     pub fn new(ctx: &Ctx) -> MoveCtx {
         let u = ctx.view.unseen();
         MoveCtx {
+            unseen: h2::Counts::of(u.cards()),
             unseen_counts: rank_counts(u),
             phoenix_unseen: u.contains(PHOENIX),
             dragon_unseen: u.contains(DRAGON),
@@ -617,7 +632,8 @@ const MOVE_PTS: [f32; 4] = [5.0, 10.0, 20.0, 25.0];
 /// 1..14 · cards used 56 · cards left 56 · unseen beaters ≥1 ≥2 ≥3 ≥5 ≥8 ·
 /// no non-bomb beater · goes out · fulfils the wish · points <0 ≥5 ≥10 ≥20
 /// ≥25 · Dragon to rel seat 4 · takes the trick from partner, from an
-/// opponent · cards left ≤1 ≤2 ≤4 ≤7 (188 used).
+/// opponent · cards left ≤1 ≤2 ≤4 ≤7 · after a play, fewest combos to go
+/// out ≤1 ≤2 ≤3 and a clear path out (192).
 pub fn encode_move(ctx: &Ctx, mc: &MoveCtx, opt: &Opt) -> Bits {
     let v = ctx.view;
     let mut b = Bits::new(MOVE_DIM);
@@ -672,6 +688,14 @@ pub fn encode_move(ctx: &Ctx, mc: &MoveCtx, opt: &Opt) -> Bits {
     let n = left.len() as f32;
     for t in [1.0, 2.0, 4.0, 7.0] {
         b.bit(n <= t);
+    }
+    // Hints for the hand left after a play: fewest combos to go out, and
+    // whether it has a clear path out.
+    if is_play {
+        let rest = h2::Counts::of(left.cards());
+        let cost = h2::cost(&rest) as f32;
+        b.thermo(-cost, &[-1.0, -2.0, -3.0]);
+        b.bit(h2::clear_path(&rest, &mc.unseen));
     }
     b.finish("move")
 }

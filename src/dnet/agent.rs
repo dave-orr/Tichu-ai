@@ -241,8 +241,9 @@ impl Bot for DnetBot {
 }
 
 /// ε-greedy choice for self-play: a uniformly random option with
-/// probability `eps` (calls flip with probability `call_eps`).
-pub fn explore<R: Rng>(v: &Verdict, eps: f64, call_eps: f64, rng: &mut R) -> usize {
+/// probability `eps`; a call the net wants is dropped with probability
+/// `call_eps`, and one it declines is forced with probability `force`.
+pub fn explore<R: Rng>(v: &Verdict, eps: f64, call_eps: f64, force: f64, rng: &mut R) -> usize {
     match v {
         Verdict::Scores(s) => {
             if rng.gen::<f64>() < eps {
@@ -251,9 +252,10 @@ pub fn explore<R: Rng>(v: &Verdict, eps: f64, call_eps: f64, rng: &mut R) -> usi
                 argmax(s)
             }
         }
-        Verdict::CallGain(_) => {
-            let b = v.best(0.0);
-            if rng.gen::<f64>() < call_eps { 1 - b } else { b }
-        }
+        Verdict::CallGain(_) => match v.best(0.0) {
+            1 if rng.gen::<f64>() < call_eps => 0,
+            0 if rng.gen::<f64>() < force => 1,
+            b => b,
+        },
     }
 }

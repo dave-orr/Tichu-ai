@@ -5,8 +5,14 @@
 Each chunk:
 
 1. `tichu dselfplay` plays --chunk-rounds rounds with the current player
-   net in all four seats (h2 for the first chunk, before there is a net),
-   writing chunks/cNNNNN.rec/.opt. The next chunk's self-play starts as soon
+   net (randomly initialised for the first chunk), writing
+   chunks/cNNNNN.rec/.opt. Mixed in: 5% of rounds have one seat played by
+   h2, 3% a whole team; once pool/ has older players, 15% of rounds have
+   one team played by one of them. Exploration: 3% random moves; Grand and
+   Small Tichu calls the net declines are forced 3% of the time, and calls
+   it wants dropped 10%; h2 makes a seat's whole pass 8% of the time
+   (falling to 1.5% over 100 chunks), else h2 picks its partner card 15% of
+   the time. The next chunk's self-play starts as soon
    as this one is written, so the CPU plays while the GPU trains (the actor
    is one chunk behind, as in train/dmc.py).
 2. On the newest --window chunks, in order: the critic; the teacher (1024
@@ -15,7 +21,8 @@ Each chunk:
    --replay samples per new record.
 3. current/{player,critic,sampler}.dnet are replaced (atomically), so
    `dnet:DIR/current/player.dnet` and `dsearch:DIR/current` always work.
-4. Every --eval-every chunks: `tichu arena` of the player against h2, and
+4. Every --snap-every chunks the player is kept in pool/ (the older
+   opponents). Every --eval-every chunks: `tichu arena` of the player against h2, and
    of the search bot against the player; the models are kept in snaps/.
 
 Stop it any time; re-running the same command resumes after the last
@@ -23,9 +30,11 @@ finished chunk. Logs: log.txt, log.jsonl.
 """
 
 import argparse
+import glob
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -57,8 +66,19 @@ def main():
     ap.add_argument("--no-teacher", action="store_true", help="train the player directly, no 1024-wide teacher")
     ap.add_argument("--bc", type=float, default=0.5, help="weight of imitating the warm-up chunks' h2 choices")
     ap.add_argument("--explore", type=float, default=0.03)
-    ap.add_argument("--call-explore", type=float, default=0.1)
-    ap.add_argument("--actor0", default="h2", help="actor for the first chunk")
+    ap.add_argument("--call-explore", type=float, default=0.1, help="drop a call the net wants")
+    ap.add_argument("--force-grand", type=float, default=0.03, help="force a Grand the net declined")
+    ap.add_argument("--force-small", type=float, default=0.03, help="force a Small Tichu the net declined")
+    ap.add_argument("--h2-partner", type=float, default=0.05, help="rounds with one seat played by h2")
+    ap.add_argument("--h2-opponents", type=float, default=0.03, help="rounds with one team played by h2")
+    ap.add_argument("--rule-pass", type=float, nargs=2, default=[0.08, 0.015], metavar=("START", "END"),
+                    help="share of passes made by h2, falling linearly from START to END over --rule-pass-chunks")
+    ap.add_argument("--rule-pass-chunks", type=int, default=100)
+    ap.add_argument("--rule-partner-card", type=float, default=0.15, help="else h2 picks the partner card")
+    ap.add_argument("--snap-every", type=int, default=10, help="keep the player in pool/ every N chunks")
+    ap.add_argument("--pool-prob", type=float, default=0.15, help="rounds where one team is an older player from pool/")
+    ap.add_argument("--pool-size", type=int, default=8, help="older players drawn from pool/ per chunk")
+    ap.add_argument("--actor0", default="random", help="first chunk's actor: random (a fresh net) or a bot (h2)")
     ap.add_argument("--init-dir", help="start from another run's ckpt/ (e.g. a finished run)")
     ap.add_argument("--eval-every", type=int, default=5)
     ap.add_argument("--eval-rounds", type=int, default=2000)
@@ -73,7 +93,7 @@ def main():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     tichu = a.tichu or os.path.join(root, "target", "release", "tichu" + (".exe" if os.name == "nt" else ""))
     d = a.dir
-    for sub in ("chunks", "ckpt", "current", "snaps"):
+    for sub in ("chunks", "ckpt", "current", "snaps", "pool"):
         os.makedirs(os.path.join(d, sub), exist_ok=True)
     if a.init_dir and not os.path.exists(os.path.join(d, "ckpt", "player.pt")):
         for f in os.listdir(os.path.join(a.init_dir, "ckpt")):
@@ -105,11 +125,28 @@ def main():
         if os.path.exists(ck(k)) and not os.path.exists(cur(k)):
             export(load_checkpoint(ck(k), "cpu")[0], cur(k))
 
+    if a.actor0 == "random" and not os.path.exists(cur("player")):
+        # Self-play from random weights (the call head starts at -50 points).
+        model = load_or_build("player", None, "cpu", cfgs["player"])[0]
+        save_checkpoint(model, None, ck("player"))
+        export(model, cur("player"))
+        log("chunk 0 starts from a randomly initialised player")
+
     def selfplay(i):
         out = chunk_path(i)
         actor = f"dnet:{cur('player')}" if os.path.exists(cur("player")) else a.actor0
+        frac = min(1.0, i / max(1, a.rule_pass_chunks))
+        rule_pass = a.rule_pass[0] + (a.rule_pass[1] - a.rule_pass[0]) * frac
+        pool = sorted(glob.glob(os.path.join(d, "pool", "*.dnet")))
+        if len(pool) > a.pool_size:
+            pool = random.Random(i).sample(pool, a.pool_size)
         args = [tichu, "dselfplay", "--actor", actor, "--rounds", str(a.chunk_rounds), "--out", out + ".part",
-                "--explore", str(a.explore), "--call-explore", str(a.call_explore), "--seed", str(1000 + i)]
+                "--explore", str(a.explore), "--call-explore", str(a.call_explore), "--seed", str(1000 + i),
+                "--force-grand", str(a.force_grand), "--force-small", str(a.force_small),
+                "--h2-partner", str(a.h2_partner), "--h2-opponents", str(a.h2_opponents),
+                "--rule-pass", f"{rule_pass:.4f}", "--rule-partner-card", str(a.rule_partner_card)]
+        if pool and a.pool_prob > 0:
+            args += ["--pool", ",".join(pool), "--pool-prob", str(a.pool_prob)]
         if a.threads:
             args += ["--threads", str(a.threads)]
         log(f"chunk {i}: self-play ({actor})")
@@ -171,6 +208,9 @@ def main():
             sampler = fit("sampler", "sampler", bs=a.sampler_batch, n=n_s)
             export(sampler, cur("sampler"))
         log(f"chunk {i}: trained in {time.time() - t0:.0f}s")
+        if a.snap_every and (i + 1) % a.snap_every == 0:
+            shutil.copy(cur("player"), os.path.join(d, "pool", f"p{i:05d}.dnet"))
+            log(f"  kept the player as pool/p{i:05d}.dnet")
 
         if a.eval_every and (i + 1) % a.eval_every == 0:
             snap = os.path.join(d, "snaps", f"{i:05d}")

@@ -9,16 +9,22 @@ use tichu_engine::dnet::selfplay::{run, Config, OPT_BYTES, REC_BYTES};
 fn records(actor: &str, rounds: usize, name: &str) -> (Vec<u8>, Vec<u8>) {
     let prefix = common::temp_path(name);
     let prefix = prefix.to_str().unwrap();
-    let cfg = Config {
-        actor: actor.into(),
-        rounds,
-        threads: 2,
-        seed: 3,
-        explore: 0.1,
-        call_explore: 0.2,
-        batch: 4,
-        random_scores: true,
-    };
+    let mut cfg = Config::new(actor, rounds);
+    cfg.threads = 2;
+    cfg.seed = 3;
+    cfg.explore = 0.1;
+    cfg.call_explore = 0.2;
+    cfg.batch = 4;
+    if actor.starts_with("dnet:") {
+        cfg.h2_partner = 0.2;
+        cfg.h2_opponents = 0.2;
+        cfg.pool = vec![actor[5..].to_string()];
+        cfg.pool_prob = 0.3;
+        cfg.force_grand = 0.2;
+        cfg.force_small = 0.2;
+        cfg.rule_pass = 0.2;
+        cfg.rule_partner_card = 0.3;
+    }
     let (r, n) = run(&cfg, prefix).unwrap();
     assert_eq!(r, rounds);
     let rec = std::fs::read(format!("{prefix}.rec")).unwrap();
@@ -89,8 +95,14 @@ fn selfplay_records_with_a_rule_bot() {
 #[test]
 fn selfplay_records_with_the_net() {
     let dir = common::random_dnet_dir();
-    let (rec, opt) = records(&format!("dnet:{dir}/player.dnet"), 12, "dsp-net");
+    let (rec, opt) = records(&format!("dnet:{dir}/player.dnet"), 30, "dsp-net");
     check_records(&rec, &opt);
+    // Some decisions came from h2 (mixed seats, forced passes), most from the net.
+    let rule = rec.chunks(REC_BYTES).filter(|r| r[18] & 2 != 0).count();
+    let n = rec.len() / REC_BYTES;
+    assert!(rule > 0 && rule < n / 2, "{rule} of {n} records by h2");
+    // Forced calls happened: some call records chose to call.
+    assert!(rec.chunks(REC_BYTES).any(|r| r[14] <= 1 && r[10] == 1));
 }
 
 #[test]
@@ -122,5 +134,5 @@ fn feature_sizes_are_pinned() {
     // bump DFEATURE_VERSION.
     assert_eq!((STATE_DIM, MOVE_DIM, CRITIC_EXTRA, TOKEN_DIM, SAMPLER_TOKEN_DIM), (1664, 192, 576, 64, 2688));
     assert_eq!((REC_BYTES, OPT_BYTES, MAX_QUESTIONS, Q_OUT, N_ANSWERS), (888, 24, 48, 20, 270));
-    assert_eq!(DFEATURE_VERSION, 1);
+    assert_eq!(DFEATURE_VERSION, 2);
 }
