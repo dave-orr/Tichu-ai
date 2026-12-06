@@ -63,6 +63,18 @@ usage:
       --bot NAME      bot in all four seats and the playouts (default h2)
       --rounds N      rounds to label (default 1000; four pass decisions each)
       --seed S, --threads T
+  tichu dselfplay --out PREFIX [options]  deep-net training records (PREFIX.rec, PREFIX.opt; see
+                                          train/dnet/README.md): every decision with a choice
+      --actor NAME    dnet:PATH (a player .dnet) or any bot (default h2)
+      --rounds N      rounds to play (default 1000)
+      --explore P     dnet actor: a random option with probability P
+      --call-explore P  dnet actor: flip each Tichu / Grand call with probability P
+      --batch N       rounds per thread played in lockstep (default 64)
+      --zero-scores   start every round at 0-0 (default: 60% from random game scores)
+      --seed S, --threads T
+  tichu dnet-init --out DIR [--width W] [--blocks B] [--seed S]
+                                          random player/critic/sampler .dnet files (tests,
+                                          smoke runs; default width 32, 1 block)
   tichu live --bot NAME [options]         play on a real server (dave-orr/tichu) through its AI
                                           API: claim open AI seats and play them, until stopped.
                                           Needs the server's token in the BOT_TOKEN env variable.
@@ -281,6 +293,55 @@ fn main() {
                     exit(1)
                 }
             }
+        }
+        "dselfplay" => {
+            let flag = |k: &str| args.flags.iter().find(|(f, _)| f == k).and_then(|(_, v)| v.clone());
+            let Some(out) = flag("out") else {
+                eprintln!("dselfplay needs --out PREFIX");
+                exit(2);
+            };
+            let cfg = tichu_engine::dnet::selfplay::Config {
+                actor: flag("actor").unwrap_or_else(|| "h2".into()),
+                rounds: args.num("rounds").unwrap_or(1000),
+                threads: args.num("threads").unwrap_or_else(|| ArenaConfig::default().threads),
+                seed,
+                explore: args.num("explore").unwrap_or(0.0),
+                call_explore: args.num("call-explore").unwrap_or(0.0),
+                batch: args.num("batch").unwrap_or(64),
+                random_scores: !args.has("zero-scores"),
+            };
+            let start = std::time::Instant::now();
+            match tichu_engine::dnet::selfplay::run(&cfg, &out) {
+                Ok((r, n)) => {
+                    let secs = start.elapsed().as_secs_f64();
+                    println!("wrote {n} records from {r} rounds to {out}.rec/.opt ({secs:.1}s, {:.1} rounds/s)", r as f64 / secs)
+                }
+                Err(e) => {
+                    eprintln!("{out}: {e}");
+                    exit(1)
+                }
+            }
+        }
+        "dnet-init" => {
+            let flag = |k: &str| args.flags.iter().find(|(f, _)| f == k).and_then(|(_, v)| v.clone());
+            let Some(dir) = flag("out") else {
+                eprintln!("dnet-init needs --out DIR");
+                exit(2);
+            };
+            let w = args.num("width").unwrap_or(32);
+            let b = args.num("blocks").unwrap_or(1);
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| {
+                eprintln!("{dir}: {e}");
+                exit(1)
+            });
+            for (k, kind) in ["player", "critic", "sampler"].iter().enumerate() {
+                let path = format!("{dir}/{kind}.dnet");
+                if let Err(e) = tichu_engine::dnet::nn::write_random(&path, kind, w, b, seed + k as u64) {
+                    eprintln!("{e}");
+                    exit(1);
+                }
+            }
+            println!("wrote random player/critic/sampler (width {w}, {b} block(s)) to {dir}");
         }
         "passlabel" => {
             let flag = |k: &str| args.flags.iter().find(|(f, _)| f == k).and_then(|(_, v)| v.clone());

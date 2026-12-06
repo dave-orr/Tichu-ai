@@ -22,6 +22,7 @@ pub mod calllabel;
 pub mod passlabel;
 pub mod combinations;
 pub mod deck;
+pub mod dnet;
 pub mod endgame;
 pub mod engine;
 pub mod features;

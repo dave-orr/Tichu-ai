@@ -52,6 +52,8 @@ jobs:
         run: pip install numpy torch --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
       - name: selfplay -> train.py -> net bot
         run: scripts/check-training.sh python
+      - name: dselfplay -> train/dnet -> dnet and dsearch bots
+        run: scripts/check-dnet.sh python
 
   ts-diff:
     name: Rust vs TS engine
