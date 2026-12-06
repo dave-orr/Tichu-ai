@@ -10,7 +10,7 @@ import os
 import numpy as np
 import torch
 
-DFEATURE_VERSION = 1
+DFEATURE_VERSION = 2
 STATE_DIM = 1664
 MOVE_DIM = 192
 HAND_DIM = 192

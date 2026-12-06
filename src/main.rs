@@ -68,7 +68,15 @@ usage:
       --actor NAME    dnet:PATH (a player .dnet) or any bot (default h2)
       --rounds N      rounds to play (default 1000)
       --explore P     dnet actor: a random option with probability P
-      --call-explore P  dnet actor: flip each Tichu / Grand call with probability P
+      --call-explore P  dnet actor: drop a Tichu / Grand call the net wants with probability P
+      --force-grand P, --force-small P
+                      dnet actor: force a Grand / Small Tichu call the net declined
+      --h2-partner P  dnet actor: share of rounds with one seat played by h2
+      --h2-opponents P  dnet actor: share of rounds with one whole team played by h2
+      --pool A,B,...  older player .dnet files; --pool-prob P: share of rounds where one
+                      team is played by one of them (its decisions aren't recorded)
+      --rule-pass P   dnet actor: a seat makes h2's whole pass with probability P,
+                      else h2's partner card with probability --rule-partner-card
       --batch N       rounds per thread played in lockstep (default 64)
       --zero-scores   start every round at 0-0 (default: 60% from random game scores)
       --seed S, --threads T
@@ -309,6 +317,14 @@ fn main() {
                 call_explore: args.num("call-explore").unwrap_or(0.0),
                 batch: args.num("batch").unwrap_or(64),
                 random_scores: !args.has("zero-scores"),
+                h2_partner: args.num("h2-partner").unwrap_or(0.0),
+                h2_opponents: args.num("h2-opponents").unwrap_or(0.0),
+                pool: flag("pool").map(|p| p.split(',').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default(),
+                pool_prob: args.num("pool-prob").unwrap_or(0.0),
+                force_grand: args.num("force-grand").unwrap_or(0.0),
+                force_small: args.num("force-small").unwrap_or(0.0),
+                rule_pass: args.num("rule-pass").unwrap_or(0.0),
+                rule_partner_card: args.num("rule-partner-card").unwrap_or(0.0),
             };
             let start = std::time::Instant::now();
             match tichu_engine::dnet::selfplay::run(&cfg, &out) {

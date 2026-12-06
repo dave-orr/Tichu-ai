@@ -14,7 +14,7 @@ tichu dselfplay ──► chunks/*.rec/.opt ──► train.py critic / teacher 
 ```
 
 `loop.py` runs that cycle: self-play on the CPU and training on the GPU, at
-the same time.
+the same time, from random weights.
 
 ## The nets
 
@@ -34,11 +34,16 @@ the cards played; what I passed to and received from each seat; both game
 scores; per seat cards left, out order, call, captured points; what is
 being decided (Grand, Small, card for each seat, play, bomb, wish, Dragon);
 the trick (kind, rank, length, points, holder); what each other seat passed
-on while an opponent held the trick; unseen cards per rank; my bombs; and
-the last 14 actions (my last 2 and 4 from each other seat). A move (192
-flags): its type, combo kind, rank, length, the cards used and the cards
-left, how many unseen ranks could beat it, whether it goes out, fulfils the
-wish, its points, the Dragon's recipient, and whose trick it takes. The
+on while an opponent held the trick; unseen cards per rank; my bombs;
+computed hints from h2's hand planner (the fewest combinations to go out,
+bosses, ways to regain the lead, losers, whether there is a clear path out,
+whether the trick on the table can still be beaten); and the last 14
+actions (my last 2 and 4 from each other seat). A move (192 flags): its
+type, combo kind, rank, length, the cards used and the cards left, how many
+unseen ranks could beat it, whether it goes out, fulfils the wish, its
+points, the Dragon's recipient, whose trick it takes, and for a play the
+fewest combinations to go out afterwards and whether that leaves a clear
+path. The
 layouts are documented at the top of `feat.rs`.
 
 The sampler asks up to 48 questions per deal: who holds each hidden card
@@ -76,26 +81,43 @@ and `passfill` guesses the passes.
 
 Speed, this repo's 4-core cloud box with untrained full-size models
 (`cargo run --release --example decision_time -- dsearch:DIR h2 2`): plays
-156 ms on average, max 274 ms; forced plays, calls and passes under 10 ms.
-About the same as `best` today, and CPU only, so the live server can run it.
+211 ms on average, max 351 ms; forced plays, calls and passes under 10 ms.
+A little slower than `best` today (0.12–0.16 s), and CPU only, so the live
+server can run it.
 
 ## Training
 
 What the slide doesn't say is how the nets learn. Here:
 
-- **Self-play** (`tichu dselfplay`): the player net in all four seats,
-  ε-greedy (`--explore`, default 0.03 in the loop), with calls flipped at
-  random (`--call-explore` 0.1) so the critic sees both sides of a call. The
-  first chunk is played by h2. Each decision with a choice is one record
-  (888 bytes plus 24 per option) that feeds all four trainers.
+- **Self-play** (`tichu dselfplay`) starts from random weights. The call
+  head starts at a predicted gain of -50 points for every hand (zero
+  weights, bias -0.5), so a fresh net doesn't call until the critic says
+  calling pays. The loop's defaults:
+  - 3% random moves (`--explore`).
+  - Forced calls: a Grand or Small Tichu the net declines is called anyway
+    3% of the time (`--force-grand`, `--force-small`); a call it wants is
+    dropped 10% of the time (`--call-explore`). So the critic sees both
+    sides of a call.
+  - h2 at the table: 5% of rounds have one seat played by h2 (its partner
+    plays with an h2 partner, `--h2-partner`), 3% one whole team
+    (`--h2-opponents`).
+  - h2's passing: a net seat makes h2's whole pass 8% of the time, falling
+    linearly to 1.5% over 100 chunks (`--rule-pass START END`); otherwise
+    h2 picks its partner card 15% of the time (`--rule-partner-card`).
+  - Older versions: every 10 chunks the player is kept in `pool/`; once
+    there is one, 15% of rounds have one team played by an older player
+    (up to 8 drawn per chunk; `--pool-prob`, `--snap-every`). Their
+    decisions aren't recorded.
+
+  Each decision with a choice (by the net, or by h2) is one record (888
+  bytes plus 24 per option) that feeds all four trainers.
 - **Critic**: cross-entropy of the final margin's bin, from the real deal;
   on call decisions also the margin under the choice made (call / no call);
   first out; double win.
 - **Teacher and player**: move scores regress onto the round's final
   margin (Deep Monte Carlo, units of 100 points), as in `train/dmc.py`; on
-  the h2 warm-up chunks they also imitate h2's choice (`--bc`, so the first
-  net starts near h2 rather than random), and the call head imitates h2's
-  calls. On the net's own chunks the call head regresses onto the critic's
+  h2's decisions (its seats and the forced passes) they also imitate h2's
+  choice (`--bc`), and the call head imitates h2's calls. On the net's own chunks the call head regresses onto the critic's
   (value if calling − value if not); h2's records can't be used for that,
   since h2 calls only strong hands and the critic would learn that calling
   pays. Aux heads and the card-holding
@@ -111,7 +133,7 @@ as they did for `dmc1`.
 
 ```sh
 cargo build --release
-python train/dnet/loop.py --dir runs/dnet --chunks 200
+python train/dnet/loop.py --dir runs/dnet --chunks 200     # --actor0 h2 to start from h2's games instead
 # watch: runs/dnet/log.txt; play: tichu arena dsearch:runs/dnet/current best --rounds 1000
 ```
 
@@ -138,10 +160,12 @@ $T arena dsearch:cur dnet:cur/player.dnet --rounds 200
 
 Expected, from measurements here and the sizes above (not yet run there):
 
-- Self-play with the full-size player: 307 rounds/s on 4 cores here, so
-  roughly 800–1,000 rounds/s on 16 threads, versus 53–58 for `dmc.py`
-  with the small net. A 10,000-round chunk is about 10–15 s of play plus the
-  h2 warm-up chunk (h2 itself runs about 100 rounds/s).
+- Self-play with the full-size player, 4 cores here: 162 rounds/s with no
+  mixing, 93 with the loop's defaults. Most of the difference is h2's
+  passing (14 ms per pass; its partner-card rule evaluates the hand with
+  each possible gift), so it speeds up as `--rule-pass` decays. Expect
+  roughly 250–400 rounds/s on the desktop's 16 threads, against 53–58 for
+  `dmc.py` with the small net: under a minute per 10,000-round chunk.
 - Records: about 66 per round, ~1 KB each, so a chunk is ~0.7 GB on disk
   and the 4-chunk window ~2.7 GB of RAM. Lower `--chunk-rounds` or
   `--window` if memory is short.

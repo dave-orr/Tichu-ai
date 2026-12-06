@@ -27,6 +27,10 @@ class Block(nn.Module):
         return x + self.l2(F.relu(self.l1(self.ln(x))))
 
 
+# Units of 100 points: a fresh player's predicted gain from any call.
+CALL_PRIOR = -0.5
+
+
 class Player(nn.Module):
     """State trunk -> move scorer (run per legal move), call gain, card holders, aux."""
 
@@ -43,6 +47,10 @@ class Player(nn.Module):
         self.call = nn.Linear(width, 1)
         self.hold = nn.Linear(width, 168)
         self.aux = nn.Linear(width, AUX)
+        # The call head starts at "calling costs 50 points" whatever the
+        # hand, so a fresh net doesn't call until it learns to play.
+        nn.init.zeros_(self.call.weight)
+        nn.init.constant_(self.call.bias, CALL_PRIOR)
 
     def trunk(self, x):
         h = self.inp(x)

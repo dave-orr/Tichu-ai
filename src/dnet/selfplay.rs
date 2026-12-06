@@ -58,6 +58,61 @@ pub struct Config {
     pub batch: usize,
     /// Start rounds from random game scores (else 0-0).
     pub random_scores: bool,
+    /// Net actor only. Share of rounds where one seat is h2 (its partner
+    /// plays with an h2 partner).
+    pub h2_partner: f64,
+    /// Share of rounds where one whole team is h2.
+    pub h2_opponents: f64,
+    /// Older player nets; with probability `pool_prob` one team is played
+    /// by one of them (not recorded).
+    pub pool: Vec<String>,
+    pub pool_prob: f64,
+    /// Force a Grand / Small call the net declined, with this probability.
+    pub force_grand: f64,
+    pub force_small: f64,
+    /// A net seat passes with h2's whole pass with this probability, else
+    /// with h2's partner card with probability `rule_partner_card`.
+    pub rule_pass: f64,
+    pub rule_partner_card: f64,
+}
+
+impl Config {
+    pub fn new(actor: &str, rounds: usize) -> Config {
+        Config {
+            actor: actor.into(),
+            rounds,
+            threads: 1,
+            seed: 1,
+            explore: 0.0,
+            call_explore: 0.0,
+            batch: 64,
+            random_scores: true,
+            h2_partner: 0.0,
+            h2_opponents: 0.0,
+            pool: vec![],
+            pool_prob: 0.0,
+            force_grand: 0.0,
+            force_small: 0.0,
+            rule_pass: 0.0,
+            rule_partner_card: 0.0,
+        }
+    }
+}
+
+/// Who plays a seat this round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Role {
+    Net,
+    Rule,
+    /// Pool net `i` (not recorded).
+    Old(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PassMode {
+    Net,
+    Rule,
+    RulePartner,
 }
 
 struct Pending {
@@ -69,7 +124,10 @@ struct Pending {
 struct Game {
     step: Stepper,
     recs: Vec<Pending>,
-    bots: Option<[Box<dyn Bot>; 4]>,
+    roles: [Role; 4],
+    pass_mode: [PassMode; 4],
+    /// The rule bot for `Role::Rule` seats and forced passes.
+    bots: [Option<Box<dyn Bot>>; 4],
     pass_cache: [Option<PassInfo>; 4],
     round: u32,
 }
@@ -100,15 +158,55 @@ fn new_game(cfg: &Config, rng: &mut StdRng, round: u32) -> Game {
         st.scores = [0, 1].map(|_| (rng.gen_range(-40..180) * 5) as i32);
     }
     st.start_round(shuffled_deck(rng));
-    let bots = if cfg.actor.starts_with("dnet:") {
-        None
+    let mut roles = [Role::Net; 4];
+    let mut pass_mode = [PassMode::Net; 4];
+    let rule_name = if cfg.actor.starts_with("dnet:") { "h2" } else { cfg.actor.as_str() };
+    if !cfg.actor.starts_with("dnet:") {
+        roles = [Role::Rule; 4];
     } else {
-        let b: [Box<dyn Bot>; 4] = std::array::from_fn(|s| {
-            crate::bots::by_name(&cfg.actor, rng.gen::<u64>() ^ s as u64).expect("unknown actor bot")
-        });
-        Some(b)
-    };
-    Game { step: Stepper::new(st), recs: vec![], bots, pass_cache: [None; 4], round }
+        let u = rng.gen::<f64>();
+        if u < cfg.h2_partner {
+            roles[rng.gen_range(0..4)] = Role::Rule;
+        } else if u < cfg.h2_partner + cfg.h2_opponents {
+            let t = rng.gen_range(0..2);
+            roles[t] = Role::Rule;
+            roles[t + 2] = Role::Rule;
+        } else if !cfg.pool.is_empty() && rng.gen::<f64>() < cfg.pool_prob {
+            let t = rng.gen_range(0..2);
+            let i = rng.gen_range(0..cfg.pool.len());
+            roles[t] = Role::Old(i);
+            roles[t + 2] = Role::Old(i);
+        }
+        for s in 0..4 {
+            if roles[s] == Role::Net {
+                let u = rng.gen::<f64>();
+                pass_mode[s] = if u < cfg.rule_pass {
+                    PassMode::Rule
+                } else if u < cfg.rule_pass + cfg.rule_partner_card {
+                    PassMode::RulePartner
+                } else {
+                    PassMode::Net
+                };
+            }
+        }
+    }
+    let bots: [Option<Box<dyn Bot>>; 4] = std::array::from_fn(|s| {
+        let needed = roles[s] == Role::Rule || pass_mode[s] != PassMode::Net;
+        let seed = rng.gen::<u64>() ^ s as u64;
+        needed.then(|| crate::bots::by_name(rule_name, seed).expect("unknown actor bot"))
+    });
+    Game { step: Stepper::new(st), recs: vec![], roles, pass_mode, bots, pass_cache: [None; 4], round }
+}
+
+/// Should the rule bot answer this question for a net seat (forced pass)?
+fn rule_answers(g: &Game, q: &super::step::Query) -> bool {
+    match (g.roles[q.seat], g.pass_mode[q.seat], q.kind) {
+        (Role::Rule, _, _) => true,
+        (Role::Net, PassMode::Rule, DKind::Give(_)) => true,
+        // The partner is rel seat 2 (Give index 1).
+        (Role::Net, PassMode::RulePartner, DKind::Give(1)) => true,
+        _ => false,
+    }
 }
 
 /// Encode one decision (everything but the outcome).
@@ -196,13 +294,17 @@ fn finish(game: &mut Game) -> Vec<Pending> {
 /// Play `cfg.rounds` rounds and write `PREFIX.rec` / `PREFIX.opt`.
 /// Returns (rounds, records).
 pub fn run(cfg: &Config, prefix: &str) -> Result<(usize, usize), String> {
-    let net: Option<Arc<Player>> = match cfg.actor.strip_prefix("dnet:") {
-        Some(p) => Some(shared_player(p)?),
+    // nets[0]: the actor; nets[1 + i]: pool net i.
+    let mut nets: Vec<Arc<Player>> = vec![];
+    match cfg.actor.strip_prefix("dnet:") {
+        Some(p) => nets.push(shared_player(p)?),
         None => {
             crate::bots::by_name(&cfg.actor, 0).ok_or(format!("unknown actor {}", cfg.actor))?;
-            None
         }
-    };
+    }
+    for p in &cfg.pool {
+        nets.push(shared_player(p)?);
+    }
     let mut rec_out = BufWriter::new(File::create(format!("{prefix}.rec")).map_err(|e| e.to_string())?);
     let mut opt_out = BufWriter::new(File::create(format!("{prefix}.opt")).map_err(|e| e.to_string())?);
     let started = Arc::new(AtomicUsize::new(0));
@@ -214,9 +316,9 @@ pub fn run(cfg: &Config, prefix: &str) -> Result<(usize, usize), String> {
         for t in 0..threads {
             let tx = tx.clone();
             let started = started.clone();
-            let net = net.clone();
+            let nets = nets.clone();
             let cfg = cfg.clone();
-            sc.spawn(move || worker(&cfg, net.as_deref(), t, &started, tx));
+            sc.spawn(move || worker(&cfg, &nets, t, &started, tx));
         }
         drop(tx);
         let mut opt_index: u32 = 0;
@@ -237,7 +339,7 @@ pub fn run(cfg: &Config, prefix: &str) -> Result<(usize, usize), String> {
     Ok((n_rounds, n_recs))
 }
 
-fn worker(cfg: &Config, net: Option<&Player>, t: usize, started: &AtomicUsize, tx: mpsc::SyncSender<Vec<Pending>>) {
+fn worker(cfg: &Config, nets: &[Arc<Player>], t: usize, started: &AtomicUsize, tx: mpsc::SyncSender<Vec<Pending>>) {
     let mut rng = StdRng::seed_from_u64(cfg.seed.wrapping_mul(1_000_003).wrapping_add(t as u64));
     let claim = |started: &AtomicUsize| {
         let k = started.fetch_add(1, Ordering::SeqCst);
@@ -251,9 +353,9 @@ fn worker(cfg: &Config, net: Option<&Player>, t: usize, started: &AtomicUsize, t
         }
     }
     while !games.is_empty() {
-        // Bring every game to a decision with a choice (or its end).
-        let mut feats = vec![];
-        let mut who = vec![];
+        // Bring every game to a decision for a net (or its end); rule-bot
+        // decisions are answered on the way.
+        let mut waiting: Vec<(usize, usize, Feat, super::step::Query, crate::view::PlayerView)> = vec![];
         let mut gi = 0;
         while gi < games.len() {
             let g = &mut games[gi];
@@ -263,10 +365,11 @@ fn worker(cfg: &Config, net: Option<&Player>, t: usize, started: &AtomicUsize, t
                     g.step.answer(0);
                     continue;
                 }
-                if let Some(bots) = g.bots.as_mut() {
-                    let q = q.clone();
+                let q = q.clone();
+                if rule_answers(g, &q) {
                     let view = g.step.state.view(q.seat);
-                    let i = bot_answer(bots[q.seat].as_mut(), &g.step.state, &q, &mut g.pass_cache);
+                    let bot = g.bots[q.seat].as_mut().expect("rule seat without a bot");
+                    let i = bot_answer(bot.as_mut(), &g.step.state, &q, &mut g.pass_cache);
                     let f = featurize(&view, &q);
                     let p = record(g, &view, &q, &f, i, false, true);
                     g.recs.push(p);
@@ -292,24 +395,39 @@ fn worker(cfg: &Config, net: Option<&Player>, t: usize, started: &AtomicUsize, t
                 }
             }
             let q = g.step.query().unwrap().clone();
+            let model = match g.roles[q.seat] {
+                Role::Old(i) => 1 + i,
+                _ => 0,
+            };
             let view = g.step.state.view(q.seat);
-            feats.push((featurize(&view, &q), q, view));
-            who.push(gi);
+            waiting.push((gi, model, featurize(&view, &q), q, view));
             gi += 1;
         }
-        if who.is_empty() {
-            continue;
-        }
-        let net = net.expect("net actor");
-        let refs: Vec<&Feat> = feats.iter().map(|(f, _, _)| f).collect();
-        let verdicts = evaluate(net, &refs);
-        for ((gi, (f, q, view)), v) in who.into_iter().zip(feats.iter()).zip(verdicts) {
-            let greedy = v.best(0.0);
-            let i = explore(&v, cfg.explore, cfg.call_explore, &mut rng);
-            let g = &mut games[gi];
-            let p = record(g, view, q, f, i, i != greedy, false);
-            g.recs.push(p);
-            g.step.answer(i);
+        for (m, net) in nets.iter().enumerate() {
+            let group: Vec<usize> = (0..waiting.len()).filter(|&k| waiting[k].1 == m).collect();
+            if group.is_empty() {
+                continue;
+            }
+            let refs: Vec<&Feat> = group.iter().map(|&k| &waiting[k].2).collect();
+            let verdicts = evaluate(net, &refs);
+            for (&k, v) in group.iter().zip(verdicts) {
+                let (gi, _, f, q, view) = &waiting[k];
+                let g = &mut games[*gi];
+                if m > 0 {
+                    g.step.answer(v.best(0.0));
+                    continue;
+                }
+                let greedy = v.best(0.0);
+                let force = match q.kind {
+                    DKind::Grand => cfg.force_grand,
+                    DKind::Small => cfg.force_small,
+                    _ => 0.0,
+                };
+                let i = explore(&v, cfg.explore, cfg.call_explore, force, &mut rng);
+                let p = record(g, view, q, f, i, i != greedy, false);
+                g.recs.push(p);
+                g.step.answer(i);
+            }
         }
     }
 }
