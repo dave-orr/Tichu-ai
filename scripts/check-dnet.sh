@@ -47,6 +47,19 @@ if "$PY" -c "import torch" 2>/dev/null; then
   $T arena "dnet:$dir/m/player.dnet" random --rounds 6 --threads 2 | grep -q "margin per deal"
   $T arena "dsearch3/4/2:$dir/m" random --rounds 2 --threads 2 | grep -q "margin per deal"
   echo "train.py models load and play in Rust (dnet:, dsearch:)"
+  # export() must leave the model alone: loop.py keeps using the critic
+  # (on the GPU, in training mode) after exporting it.
+  "$PY" - "$dir/m" <<'PYEOF'
+import sys
+import torch
+sys.path.insert(0, "train/dnet")
+from models import build, export
+for kind in ("player", "critic", "sampler"):
+    m = build(kind, dict(width=32, blocks=1)).double().train()
+    export(m, f"{sys.argv[1]}/keep-{kind}.dnet")
+    assert m.training and all(p.dtype == torch.float64 for p in m.parameters()), kind
+print("export leaves the model's mode and dtype alone")
+PYEOF
   "$PY" - "$dir/h" "$dir/n" <<'PYEOF'
 import sys
 import numpy as np
