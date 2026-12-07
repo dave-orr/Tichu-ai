@@ -14,13 +14,17 @@
 //!  12 i16 margin (mover's team, final)          14 u8 kind (DKind index)
 //!  15 u8 first out (rel seat)   16 u8 double win (0 none, 1 us, 2 them)
 //!  17 u8 bomb held by rel seat 1..3 (bits)     18 u8 bit 0 explored (random move),
-//!                                                    bit 1 chosen by a rule bot
+//!                                                    bit 1 chosen by a rule bot,
+//!                                                    bits 2-3 the mover's seat
 //!  19 u8 sampler questions (0 = none)          20 3 × u16 known answers (0xffff = none)
 //!  26 u16 decision index in the round           28 i16 my team's game score
 //!  30 i16 their game score
 //!  32 state flags (208 bytes)  240 critic hands (72)  312 sampler tokens (336)
 //! 648 48 × (u8 question, u8 answer, 3 bytes answer mask)  = 888 bytes
 //! ```
+//!
+//! A round's records are contiguous, in decision order (seats of the old
+//! pool are not recorded, so a round can skip decisions).
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -242,7 +246,7 @@ fn record(
         }
     }
     r[17] = bombs;
-    r[18] = explored as u8 | (rule as u8) << 1;
+    r[18] = explored as u8 | (rule as u8) << 1 | (me as u8) << 2;
     r[20..26].copy_from_slice(&[0xff; 6]);
     r[26..28].copy_from_slice(&(game.step.decisions as u16).to_le_bytes());
     let t = team_for_seat(me);

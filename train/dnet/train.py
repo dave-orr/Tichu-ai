@@ -8,11 +8,15 @@
 
 What each learns (all from the same records):
 
-- critic: the round margin (61 bins, -600..600) from the mover's view plus
-  the other three hands; on call decisions also the margin under the choice
+- critic: the value (61 bins, -600..600, two-hot) from the mover's view plus
+  the other three hands; on call decisions also the value under the choice
   made (calling / not calling), and who went out first, and a double win.
-- teacher / player: move scores regress onto the round's final margin
-  (Deep Monte Carlo: the played option's score, in units of 100 points);
+  The value is the round's final margin, or with --lam < 1 and a critic to
+  bootstrap from, the lambda-return over every recorded decision of the
+  round, all four seats in turn, the sign flipped across teams
+  (`lambda_returns`).
+- teacher / player: move scores regress onto the same value (the played
+  option's score, in units of 100 points);
   the call head onto the critic's value of calling minus not calling; aux
   heads (round value, first out, double win, who holds a bomb) and who holds
   each hidden card. On records chosen by a rule bot (the h2 warm-up
@@ -36,7 +40,7 @@ import torch.nn.functional as F
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from common import (GRAND, MAX_Q, Q_OUT, SMALL, STATE_DIM, VALUE_BINS, Buffer, answer_embedding_index, bin_centres,
-                    chunk_prefixes, device_of, gather_options, sampler_arrays, unpack, value_bin)
+                    chunk_prefixes, device_of, gather_options, mover_seat, sampler_arrays, unpack, value_bin)
 from models import Critic, Player, Sampler, build, export, load_checkpoint, n_params, save_checkpoint
 
 DEFAULTS = {
@@ -56,25 +60,75 @@ def expected_value(logits):
 # Losses
 # ---------------------------------------------------------------------------
 
+def two_hot_ce(logits, target):
+    """Cross-entropy of value logits against a point value spread over its two nearest bins."""
+    pos = ((target + 600.0) / 20.0).clamp(0, VALUE_BINS - 1)
+    lo = pos.floor().long()
+    hi = (lo + 1).clamp(max=VALUE_BINS - 1)
+    w = pos - lo.float()
+    lp = F.log_softmax(logits.float(), -1)
+    return -((1 - w) * lp.gather(1, lo[:, None])[:, 0] + w * lp.gather(1, hi[:, None])[:, 0]).mean()
+
+
+def critic_input(r, dev):
+    return torch.cat([unpack(r["state"], dev), unpack(r["crit"], dev)], 1)
+
+
 def critic_loss(model, buf, idx, dev, stats=None):
     r = buf.recs[idx]
-    x = torch.cat([unpack(r["state"], dev), unpack(r["crit"], dev)], 1)
-    v, e = model(x)
-    vb = torch.from_numpy(value_bin(r["margin"])).to(dev)
-    loss = F.cross_entropy(v.float(), vb)
+    v, e = model(critic_input(r, dev))
+    tgt = torch.from_numpy(buf.target[idx]).to(dev)
+    loss = two_hot_ce(v, tgt)
     call = torch.from_numpy(r["kind"] <= SMALL).to(dev)
     if call.any():
         called = torch.from_numpy(r["chosen"] == 1).to(dev)
         logits = torch.where(called[:, None], e[:, :VALUE_BINS], e[:, VALUE_BINS:2 * VALUE_BINS])
-        loss = loss + F.cross_entropy(logits[call].float(), vb[call])
+        loss = loss + two_hot_ce(logits[call], tgt[call])
     first = torch.from_numpy(r["first"].astype(np.int64)).to(dev)
     double = torch.from_numpy(r["double"].astype(np.int64)).to(dev)
     loss = loss + 0.2 * F.cross_entropy(e[:, 122:126].float(), first) + 0.2 * F.cross_entropy(e[:, 126:129].float(), double)
     if stats is not None:
-        m = torch.from_numpy(r["margin"].astype(np.float32)).to(dev)
         stats["ev"].append(expected_value(v).detach().cpu())
-        stats["m"].append(m.cpu())
+        stats["m"].append(tgt.cpu())
     return loss
+
+
+@torch.no_grad()
+def critic_values(critic, buf, dev, bs=4096):
+    """The critic's expected value (points, mover's view) of every record."""
+    critic.eval()
+    out = np.zeros(len(buf), dtype=np.float32)
+    for s in range(0, len(buf), bs):
+        r = buf.recs[s:s + bs]
+        with torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=dev.type == "cuda"):
+            v, _ = critic(critic_input(r, dev))
+        out[s:s + bs] = expected_value(v).cpu().numpy()
+    return out
+
+
+def lambda_returns(values, recs, lam):
+    """TD(lambda) targets over each round's decisions, all seats in turn.
+
+    A round's records are contiguous and in decision order. Going backwards,
+    G = margin at the round's last record, else
+    G_t = sign * ((1 - lam) * V_{t+1} + lam * G_{t+1}), where sign is -1
+    when the next mover is on the other team (values are from the mover's
+    view). lam = 1 gives the final margin everywhere.
+    """
+    n = len(recs)
+    margin = recs["margin"].astype(np.float32)
+    seat = mover_seat(recs).astype(np.int64)
+    rnd = recs["round"].astype(np.int64)
+    dec = recs["dec"].astype(np.int64)
+    last = np.ones(n, dtype=bool)
+    last[:-1] = (rnd[1:] != rnd[:-1]) | (dec[1:] <= dec[:-1])
+    sign = np.ones(n, dtype=np.float32)
+    sign[:-1] = np.where((seat[1:] & 1) == (seat[:-1] & 1), 1.0, -1.0)
+    g = margin.copy()
+    for i in range(n - 2, -1, -1):
+        if not last[i]:
+            g[i] = sign[i] * ((1 - lam) * values[i + 1] + lam * g[i + 1])
+    return g
 
 
 def call_targets(critic, buf, idx, dev):
@@ -86,11 +140,11 @@ def call_targets(critic, buf, idx, dev):
         return (expected_value(e[:, :VALUE_BINS]) - expected_value(e[:, VALUE_BINS:2 * VALUE_BINS])) / 100.0
 
 
-def player_loss(model, buf, idx, dev, critic=None, teacher=None, distill=1.0, bc=0.5, stats=None):
+def player_loss(model, buf, idx, dev, critic=None, teacher=None, distill=1.0, bc=0.5, aux_w=1.0, stats=None):
     r = buf.recs[idx]
     state = unpack(r["state"], dev)
     trunk = model.trunk(state)
-    margin = torch.from_numpy(r["margin"].astype(np.float32) / 100.0).to(dev)
+    margin = torch.from_numpy(buf.target[idx] / 100.0).to(dev)
     loss = torch.zeros((), device=dev)
     flat, owner, chosen, move = gather_options(buf, idx)
     if len(flat):
@@ -152,15 +206,17 @@ def player_loss(model, buf, idx, dev, critic=None, teacher=None, distill=1.0, bc
     first = torch.from_numpy(r["first"].astype(np.int64)).to(dev)
     double = torch.from_numpy(r["double"].astype(np.int64)).to(dev)
     bombs = torch.from_numpy(np.unpackbits(r["bombs"][:, None], axis=1, bitorder="little")[:, :3].astype(np.float32)).to(dev)
-    loss = loss + 0.25 * F.mse_loss(aux[:, 0], margin) + 0.1 * F.cross_entropy(aux[:, 1:5], first) \
-        + 0.1 * F.cross_entropy(aux[:, 5:8], double) + 0.1 * F.binary_cross_entropy_with_logits(aux[:, 8:11], bombs)
+    # Side tasks (weight aux_w): who goes out first, a double win, who holds a bomb, and below,
+    # who holds each hidden card.
+    loss = loss + 0.25 * F.mse_loss(aux[:, 0], margin) + aux_w * (F.cross_entropy(aux[:, 1:5], first)
+        + F.cross_entropy(aux[:, 5:8], double) + F.binary_cross_entropy_with_logits(aux[:, 8:11], bombs))
     # Who holds each hidden card: the first 56 flags of each hand in the critic block.
     crit = unpack(r["crit"], dev).view(-1, 3, 192)[:, :, :56]  # [B, 3, 56]
     held = crit.sum(1) > 0.5
     if held.any():
         logits = model.hold(trunk).float().view(-1, 3, 56).transpose(1, 2)[held]  # [N, 3]
         tgt = crit.transpose(1, 2)[held].argmax(-1)
-        loss = loss + 0.1 * F.cross_entropy(logits, tgt)
+        loss = loss + aux_w * F.cross_entropy(logits, tgt)
     return loss
 
 
@@ -256,8 +312,14 @@ def train(what, model, buf, steps, bs=256, lr=3e-4, opt=None, dev=None, log=prin
     rng = np.random.default_rng()
     t0 = time.time()
     model.train()
+    # Batches walk a shuffled order without repeats (one pass over the data
+    # for steps * bs = len(tr)), reshuffled when it runs out.
+    order, at = rng.permutation(tr), 0
     for step in range(steps):
-        b = np.sort(rng.choice(tr, size=min(bs, len(tr)), replace=len(tr) < bs))
+        if at + min(bs, len(tr)) > len(order):
+            order, at = rng.permutation(tr), 0
+        b = np.sort(order[at:at + bs])
+        at += len(b)
         with torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=amp):
             loss = LOSSES[what](model, buf, b, dev, **extra)
         opt.zero_grad(set_to_none=True)
@@ -302,6 +364,9 @@ def main():
     ap.add_argument("--teacher", help="teacher checkpoint to distil (player only)")
     ap.add_argument("--distill", type=float, default=1.0)
     ap.add_argument("--bc", type=float, default=0.5, help="weight of imitating rule-bot choices")
+    ap.add_argument("--lam", type=float, default=1.0,
+                    help="value targets: lambda-returns bootstrapped from --critic (1 = the final margin)")
+    ap.add_argument("--aux", type=float, default=1.0, help="weight of the player's side tasks")
     ap.add_argument("--width", type=int)
     ap.add_argument("--blocks", type=int)
     ap.add_argument("--device")
@@ -320,10 +385,14 @@ def main():
     model, opt = load_or_build(a.what, a.init, dev, cfg)
     print(f"{a.what}: {n_params(model) / 1e6:.2f}M weights")
     extra = {}
+    critic = load_checkpoint(a.critic, dev)[0].eval() if a.critic else None
+    if critic is not None and a.lam < 1:
+        buf.target = lambda_returns(critic_values(critic, buf, dev), buf.recs, a.lam)
     if a.what in ("player", "teacher"):
         extra["bc"] = a.bc
-        if a.critic:
-            extra["critic"] = load_checkpoint(a.critic, dev)[0].eval()
+        extra["aux_w"] = a.aux
+        if critic is not None:
+            extra["critic"] = critic
         if a.teacher and a.what == "player":
             extra["teacher"] = load_checkpoint(a.teacher, dev)[0].eval()
             extra["distill"] = a.distill

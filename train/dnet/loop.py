@@ -8,17 +8,22 @@ Each chunk:
    net (randomly initialised for the first chunk), writing
    chunks/cNNNNN.rec/.opt. Mixed in: 5% of rounds have one seat played by
    h2, 3% a whole team; once pool/ has older players, 15% of rounds have
-   one team played by one of them. Exploration: 3% random moves; Grand and
+   one team played by one of them. Exploration: random moves 4% of the time,
+   falling to 1% over 100 chunks (evaluation plays the top move); Grand and
    Small Tichu calls the net declines are forced 3% of the time, and calls
    it wants dropped 10%; h2 makes a seat's whole pass 8% of the time
    (falling to 1.5% over 100 chunks), else h2 picks its partner card 15% of
    the time. The next chunk's self-play starts as soon
    as this one is written, so the CPU plays while the GPU trains (the actor
    is one chunk behind, as in train/dmc.py).
-2. On the newest --window chunks, in order: the critic; the teacher (1024
-   wide; call head on the critic); the player (call head on the critic,
-   distilled from the teacher); the deal sampler. Each takes about
-   --replay samples per new record.
+2. On the fresh chunk only (--window 1), one pass, in order: the critic
+   (on half the records, --critic-frac); the teacher (1024 wide; call head
+   on the critic); the player (call head on the critic, distilled from the
+   teacher); the deal sampler. The critic and the move scores learn
+   lambda-returns (--lam 0.93 per decision, over all four seats' turns,
+   sign flipped across teams) bootstrapped from the critic of the chunk
+   before; the player's side tasks (hidden cards, bombs, first out, double
+   win) have weight 1 (--aux).
 3. current/{player,critic,sampler}.dnet are replaced (atomically), so
    `dnet:DIR/current/player.dnet` and `dsearch:DIR/current` always work.
 4. Every --snap-every chunks the player is kept in pool/ (the older
@@ -43,11 +48,12 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import numpy as np
 import torch
 
 from common import Buffer, chunk_prefixes, device_of
 from models import export, load_checkpoint, n_params, save_checkpoint
-from train import DEFAULTS, load_or_build, train
+from train import DEFAULTS, critic_values, lambda_returns, load_or_build, train
 
 
 def main():
@@ -55,9 +61,13 @@ def main():
     ap.add_argument("--dir", required=True)
     ap.add_argument("--chunks", type=int, default=100, help="stop after this many chunks")
     ap.add_argument("--chunk-rounds", type=int, default=10000)
-    ap.add_argument("--window", type=int, default=4, help="train on the newest N chunks")
+    ap.add_argument("--window", type=int, default=1, help="train on the newest N chunks (1: fresh data only)")
     ap.add_argument("--keep-chunks", action="store_true", help="keep chunk files that left the window")
-    ap.add_argument("--replay", type=float, default=2.0, help="training samples per new record, per model")
+    ap.add_argument("--replay", type=float, default=1.0, help="training samples per new record, per model (1: one pass)")
+    ap.add_argument("--critic-frac", type=float, default=0.5, help="the critic trains on this share of the new records")
+    ap.add_argument("--lam", type=float, default=0.93,
+                    help="value targets: lambda-return per decision, bootstrapped from the last critic (1: final margin)")
+    ap.add_argument("--aux", type=float, default=1.0, help="weight of the player's side tasks")
     ap.add_argument("--max-steps", type=int, default=4000)
     ap.add_argument("--batch", type=int, default=512)
     ap.add_argument("--sampler-batch", type=int, default=128)
@@ -65,7 +75,9 @@ def main():
     ap.add_argument("--sampler-every", type=int, default=1, help="train the sampler every N chunks")
     ap.add_argument("--no-teacher", action="store_true", help="train the player directly, no 1024-wide teacher")
     ap.add_argument("--bc", type=float, default=0.5, help="weight of imitating the warm-up chunks' h2 choices")
-    ap.add_argument("--explore", type=float, default=0.03)
+    ap.add_argument("--explore", type=float, nargs="+", default=[0.04, 0.01], metavar="RATE",
+                    help="random-move rate: START [END], falling linearly over --explore-chunks")
+    ap.add_argument("--explore-chunks", type=int, default=100)
     ap.add_argument("--call-explore", type=float, default=0.1, help="drop a call the net wants")
     ap.add_argument("--force-grand", type=float, default=0.03, help="force a Grand the net declined")
     ap.add_argument("--force-small", type=float, default=0.03, help="force a Small Tichu the net declined")
@@ -137,11 +149,13 @@ def main():
         actor = f"dnet:{cur('player')}" if os.path.exists(cur("player")) else a.actor0
         frac = min(1.0, i / max(1, a.rule_pass_chunks))
         rule_pass = a.rule_pass[0] + (a.rule_pass[1] - a.rule_pass[0]) * frac
+        e0, e1 = a.explore[0], a.explore[-1]
+        explore = e0 + (e1 - e0) * min(1.0, i / max(1, a.explore_chunks))
         pool = sorted(glob.glob(os.path.join(d, "pool", "*.dnet")))
         if len(pool) > a.pool_size:
             pool = random.Random(i).sample(pool, a.pool_size)
         args = [tichu, "dselfplay", "--actor", actor, "--rounds", str(a.chunk_rounds), "--out", out + ".part",
-                "--explore", str(a.explore), "--call-explore", str(a.call_explore), "--seed", str(1000 + i),
+                "--explore", f"{explore:.4f}", "--call-explore", str(a.call_explore), "--seed", str(1000 + i),
                 "--force-grand", str(a.force_grand), "--force-small", str(a.force_small),
                 "--h2-partner", str(a.h2_partner), "--h2-opponents", str(a.h2_opponents),
                 "--rule-pass", f"{rule_pass:.4f}", "--rule-partner-card", str(a.rule_partner_card)]
@@ -183,8 +197,17 @@ def main():
         buf = Buffer.load(prefixes)
         new = len(Buffer.load(prefixes[-1:]))
         steps = min(a.max_steps, max(10, math.ceil(a.replay * new / a.batch)))
-        log(f"chunk {i}: training on {len(buf)} records ({len(prefixes)} chunks), {steps} steps per model")
+        c_steps = min(a.max_steps, max(10, math.ceil(a.critic_frac * a.replay * new / a.batch)))
+        log(f"chunk {i}: training on {len(buf)} records ({len(prefixes)} chunks), {steps} steps per model, "
+            f"{c_steps} for the critic")
         result = dict(chunk=i, records=len(buf))
+        if a.lam < 1 and os.path.exists(ck("critic")):
+            # Bootstrapped targets from the critic as it was before this chunk.
+            old = load_checkpoint(ck("critic"), dev)[0]
+            buf.target = lambda_returns(critic_values(old, buf, dev), buf.recs, a.lam)
+            del old
+            m = buf.recs["margin"].astype(np.float32)
+            log(f"  lambda-returns (lam {a.lam}): mean |target - margin| {np.abs(buf.target - m).mean():.1f} points")
 
         def fit(what, kind_ckpt, extra=None, bs=a.batch, n=steps):
             model, opt = load_or_build(what, ck(kind_ckpt), dev, cfgs[what])
@@ -193,12 +216,12 @@ def main():
             result[what] = rep
             return model
 
-        critic = fit("critic", "critic").eval()
+        critic = fit("critic", "critic", n=c_steps).eval()
         export(critic, cur("critic"))
         teacher = None
         if not a.no_teacher:
-            teacher = fit("teacher", "teacher", dict(critic=critic, bc=a.bc)).eval()
-        extra = dict(critic=critic, bc=a.bc)
+            teacher = fit("teacher", "teacher", dict(critic=critic, bc=a.bc, aux_w=a.aux)).eval()
+        extra = dict(critic=critic, bc=a.bc, aux_w=a.aux)
         if teacher is not None:
             extra["teacher"] = teacher
         player = fit("player", "player", extra)

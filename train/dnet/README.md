@@ -93,7 +93,9 @@ What the slide doesn't say is how the nets learn. Here:
   head starts at a predicted gain of -50 points for every hand (zero
   weights, bias -0.5), so a fresh net doesn't call until the critic says
   calling pays. The loop's defaults:
-  - 3% random moves (`--explore`).
+  - Random moves 4% of the time, falling linearly to 1% over 100 chunks
+    (`--explore START END`, `--explore-chunks`). Evaluation and play always
+    take the top move.
   - Forced calls: a Grand or Small Tichu the net declines is called anyway
     3% of the time (`--force-grand`, `--force-small`); a call it wants is
     dropped 10% of the time (`--call-explore`). So the critic sees both
@@ -111,17 +113,26 @@ What the slide doesn't say is how the nets learn. Here:
 
   Each decision with a choice (by the net, or by h2) is one record (888
   bytes plus 24 per option) that feeds all four trainers.
-- **Critic**: cross-entropy of the final margin's bin, from the real deal;
-  on call decisions also the margin under the choice made (call / no call);
-  first out; double win.
-- **Teacher and player**: move scores regress onto the round's final
-  margin (Deep Monte Carlo, units of 100 points), as in `train/dmc.py`; on
+- **Value targets**: a lambda-return per decision (`--lam 0.93`), not the
+  final margin. A round's records are walked backwards over all four
+  seats' turns: `G_t = ±((1 − λ) V_{t+1} + λ G_{t+1})`, the sign flipped
+  when the next mover is an opponent, ending at the real margin. `V` is
+  the critic from the chunk before (it sees all four hands), so the
+  targets are bootstrapped rather than one noisy round outcome. The first
+  chunk, with no critic yet, uses the margin; `--lam 1` always does.
+- **Critic**: cross-entropy of that value (two-hot over the 61 bins), from
+  the real deal; on call decisions also the value under the choice made
+  (call / no call); first out; double win. It trains on half the fresh
+  records (`--critic-frac 0.5`).
+- **Teacher and player**: move scores regress onto the same value (units
+  of 100 points); on
   h2's decisions (its seats and the forced passes) they also imitate h2's
   choice (`--bc`), and the call head imitates h2's calls. On the net's own chunks the call head regresses onto the critic's
   (value if calling − value if not); h2's records can't be used for that,
   since h2 calls only strong hands and the critic would learn that calling
-  pays. Aux heads and the card-holding
-  head are supervised from the real deal. The player also matches the
+  pays. Side tasks, supervised from the real deal at weight 1 (`--aux`):
+  who holds each hidden card, who holds a bomb, who goes out first, a
+  double win. The player also matches the
   teacher's scores on every option (distillation, `--distill`).
 - **Sampler**: teacher-forced on the real deal, question by question.
 
@@ -137,12 +148,29 @@ python train/dnet/loop.py --dir runs/dnet --chunks 200     # --actor0 h2 to star
 # watch: runs/dnet/log.txt; play: tichu arena dsearch:runs/dnet/current best --rounds 1000
 ```
 
-Defaults: 10,000 rounds per chunk, train on the newest 4 chunks, about 2
-samples per new record per model, batch 512 (sampler 128), lr 2e-4, mixed
-precision on the GPU. Every 5 chunks it evaluates the player against h2
+Defaults: 10,000 rounds per chunk; fresh data only: each chunk is trained
+on once, one pass (`--window 1`, `--replay 1`; the critic on half of it),
+batch 512 (sampler 128), lr 2e-4, mixed precision on the GPU. Every 5 chunks it evaluates the player against h2
 (2000 deals) and the search bot against the player (200 deals), and keeps
 the models in `snaps/`. Stop and re-run to resume. `--small` runs tiny
 models for a smoke test; `scripts/check-dnet.sh` is the CI check.
+
+Early evaluations favour small nets: a 512-wide player will look worse
+than a small one for the first chunks, and keeps improving after a small
+one plateaus. Judge sizes on long runs.
+
+**On Dave's PC, with the pause UI:** `runs/dnet1/run.cmd` runs this loop
+(`--dir runs\dnet1 --chunks 1000`, output in `runs\dnet1\console.txt`).
+It's committed although `runs/` is ignored, so runctl ("Tichu runs" on
+the desktop, or `runctl.cmd start dnet1`) lists it. Pause suspends the
+loop and its self-play process; Stop then Start resumes after the last
+finished chunk. Run `cargo build --release` first. For another run, copy
+the folder and change the name in the file.
+
+**Leak test:** `swapping_hidden_cards_changes_nothing_the_mover_sees` in
+`tests/dnet.rs` shuffles the hidden cards among the other hands at many
+points of real rounds and checks that the view, the features, the
+player's scores and the searched move stay the same.
 
 Single steps:
 
@@ -166,9 +194,9 @@ Expected, from measurements here and the sizes above (not yet run there):
   each possible gift), so it speeds up as `--rule-pass` decays. Expect
   roughly 250–400 rounds/s on the desktop's 16 threads, against 53–58 for
   `dmc.py` with the small net: under a minute per 10,000-round chunk.
-- Records: about 66 per round, ~1 KB each, so a chunk is ~0.7 GB on disk
-  and the 4-chunk window ~2.7 GB of RAM. Lower `--chunk-rounds` or
-  `--window` if memory is short.
+- Records: about 66 per round, ~1 KB each, so a chunk is ~0.7 GB on disk and
+  the same in RAM while it trains. Lower `--chunk-rounds` if memory is
+  short.
 - Training: all four models fit in 8 GB with room to spare (weights plus
   Adam state are well under 1 GB). The sampler is the slowest (48
   questions per record); with fp16 expect a few minutes per chunk for it

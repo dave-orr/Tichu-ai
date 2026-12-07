@@ -136,3 +136,77 @@ fn feature_sizes_are_pinned() {
     assert_eq!((REC_BYTES, OPT_BYTES, MAX_QUESTIONS, Q_OUT, N_ANSWERS), (888, 24, 48, 20, 270));
     assert_eq!(DFEATURE_VERSION, 2);
 }
+
+/// Leak test: shuffle the hidden cards among the other three hands (each
+/// keeping its size) at many points of h2's rounds. The mover's view, its
+/// features, the player net's scores and the searched move must not change;
+/// if they did, information about the hidden cards would be reaching the
+/// player or the search.
+#[test]
+fn swapping_hidden_cards_changes_nothing_the_mover_sees() {
+    use rand::seq::SliceRandom;
+    use rand::SeedableRng;
+    use tichu_engine::dnet::agent::{evaluate, featurize, shared_player};
+    use tichu_engine::dnet::search::{search, Models, SearchConfig};
+    use tichu_engine::dnet::step::{bot_answer, Stepper};
+    use tichu_engine::engine::GameState;
+    use tichu_engine::types::{Phase, Settings};
+
+    let dir = common::random_dnet_dir();
+    let net = shared_player(&format!("{dir}/player.dnet")).unwrap();
+    let models = Models::load(dir).unwrap();
+    let cfg = SearchConfig { top_k: 3, draw: 6, keep: 4, rounds: 1, depth: 3, threads: 1 };
+    let (mut checked, mut changed) = (0, 0);
+    for seed in 0..6u64 {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+        let mut st = GameState::new(Settings::default());
+        st.start_round(tichu_engine::deck::shuffled_deck(&mut rng));
+        let mut bots: [Box<dyn tichu_engine::bot::Bot>; 4] =
+            std::array::from_fn(|s| tichu_engine::bots::by_name("h2", seed * 4 + s as u64).unwrap());
+        let mut step = Stepper::new(st);
+        let mut cache = [None; 4];
+        let mut n = 0;
+        while let Some(q) = step.query() {
+            let q = q.clone();
+            n += 1;
+            if step.state.phase == Phase::Playing && n % 3 == 0 {
+                let me = q.seat;
+                let mut other = step.state.clone();
+                let others: Vec<usize> = (0..4).filter(|&s| s != me).collect();
+                let mut pool: Vec<_> = others.iter().flat_map(|&s| other.players[s].hand.clone()).collect();
+                pool.shuffle(&mut rng);
+                for &s in &others {
+                    let k = other.players[s].hand.len();
+                    let mut h: Vec<_> = pool.drain(..k).collect();
+                    tichu_engine::deck::sort_hand(&mut h);
+                    other.players[s].hand = h;
+                }
+                let (a, b) = (step.state.view(me), other.view(me));
+                assert_eq!(serde_json::to_string(&a).unwrap(), serde_json::to_string(&b).unwrap(), "seed {seed}: the view changed");
+                let (fa, fb) = (featurize(&a, &q), featurize(&b, &q));
+                assert_eq!(fa.state.bytes(), fb.state.bytes(), "seed {seed}: the state features changed");
+                for (x, y) in fa.moves.iter().zip(&fb.moves) {
+                    assert_eq!(x.bytes(), y.bytes(), "seed {seed}: a move's features changed");
+                }
+                let (va, vb) = (evaluate(&net, &[&fa]), evaluate(&net, &[&fb]));
+                assert_eq!(format!("{va:?}"), format!("{vb:?}"), "seed {seed}: the player's scores changed");
+                if q.options.len() > 1 && n % 9 == 0 {
+                    let mut ra = rand::rngs::StdRng::seed_from_u64(seed + n);
+                    let mut rb = rand::rngs::StdRng::seed_from_u64(seed + n);
+                    let sa = search(&models, &cfg, &a, &q, &mut ra);
+                    let sb = search(&models, &cfg, &b, &q, &mut rb);
+                    assert_eq!(format!("{sa:?}"), format!("{sb:?}"), "seed {seed}: the search changed");
+                }
+                // The swap is real: the critic, which sees the hidden hands, does see it.
+                if encode_critic_extra(&step.state, me).bytes() != encode_critic_extra(&other, me).bytes() {
+                    changed += 1;
+                }
+                checked += 1;
+            }
+            let i = bot_answer(bots[q.seat].as_mut(), &step.state, &q, &mut cache);
+            step.answer(i);
+        }
+    }
+    assert!(checked > 50, "only {checked} positions checked");
+    assert!(changed * 10 > checked * 9, "only {changed} of {checked} swaps moved a card");
+}
