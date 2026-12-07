@@ -47,6 +47,26 @@ if "$PY" -c "import torch" 2>/dev/null; then
   $T arena "dnet:$dir/m/player.dnet" random --rounds 6 --threads 2 | grep -q "margin per deal"
   $T arena "dsearch3/4/2:$dir/m" random --rounds 2 --threads 2 | grep -q "margin per deal"
   echo "train.py models load and play in Rust (dnet:, dsearch:)"
+  "$PY" - "$dir/h" "$dir/n" <<'PYEOF'
+import sys
+import numpy as np
+sys.path.insert(0, "train/dnet")
+from common import Buffer, mover_seat
+from train import lambda_returns
+for p in sys.argv[1:3]:
+    r = Buffer.load([p]).recs
+    m = r["margin"].astype(np.float32)
+    same = (r["round"][1:] == r["round"][:-1]) & (r["dec"][1:] > r["dec"][:-1])
+    assert same.mean() > 0.9, "a round's records are not contiguous"
+    s = mover_seat(r)
+    sign = np.where((s[1:] & 1) == (s[:-1] & 1), 1, -1)
+    assert (m[:-1][same] == sign[same] * m[1:][same]).all(), "mover seats don't match the margins' signs"
+    assert np.allclose(lambda_returns(np.zeros_like(m), r, 1.0), m)
+    assert np.allclose(lambda_returns(m, r, 0.93), m), "a perfect critic's lambda-returns are the margin"
+    g = lambda_returns(np.zeros_like(m), r, 0.5)
+    assert np.abs(g).sum() < np.abs(m).sum()
+print("lambda-returns: records in round order, seats and signs consistent")
+PYEOF
   lp=(train/dnet/loop.py --dir "$dir/run" --small --chunk-rounds 12 --eval-every 3 --eval-rounds 4 --eval-search-rounds 1 --threads 2 --device cpu)
   "$PY" "${lp[@]}" --chunks 2 >/dev/null
   "$PY" "${lp[@]}" --chunks 3 >/dev/null

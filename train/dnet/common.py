@@ -50,12 +50,23 @@ def bin_centres(device=None):
     return torch.arange(VALUE_BINS, dtype=torch.float32, device=device) * 20.0 - 600.0
 
 
+def mover_seat(recs):
+    """Absolute seat of each record's mover (explored bits 2-3)."""
+    return (recs["explored"] >> 2) & 3
+
+
 class Buffer:
-    """Records and options from one or more chunk files, in memory."""
+    """Records and options from one or more chunk files, in memory.
+
+    `target` is the value the critic and the player's move scores learn, in
+    points from the mover's view: the final margin, or a lambda-return
+    (`lambda_returns`) once a critic exists.
+    """
 
     def __init__(self, recs, opts):
         self.recs = recs
         self.opts = opts
+        self.target = recs["margin"].astype(np.float32)
 
     @staticmethod
     def load(prefixes):
