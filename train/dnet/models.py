@@ -4,6 +4,7 @@ Shapes and tensor names must match src/dnet/nn.rs. A residual block is
 layer norm, dense, ReLU, dense, add back to its input.
 """
 
+import copy
 import json
 import struct
 
@@ -136,7 +137,9 @@ def _example_bits(n, seed, density=0.06):
 
 @torch.no_grad()
 def check_example(model):
-    model = model.float().cpu().eval()
+    # On a copy: Module.float()/.cpu()/.eval() work in place, and the caller
+    # keeps training or using the model on its own device.
+    model = copy.deepcopy(model).float().cpu().eval()
     if isinstance(model, Player):
         x = _example_bits(STATE_DIM, 1).unsqueeze(0)
         moves = torch.stack([_example_bits(MOVE_DIM, 10 + k, 0.1) for k in range(3)])
