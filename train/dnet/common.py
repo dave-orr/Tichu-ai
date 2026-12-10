@@ -24,7 +24,7 @@ N_QUESTIONS = 62
 N_ANSWERS = 168 + 6 * 17
 VALUE_BINS = 61
 AUX = 11
-REC_BYTES = 888
+REC_BYTES = 892
 OPT_BYTES = MOVE_DIM // 8
 
 # DKind indices (feat.rs DKind::index).
@@ -36,7 +36,7 @@ REC = np.dtype([
     ("bombs", "u1"), ("explored", "u1"), ("nq", "u1"), ("known", "<u2", (3,)),
     ("dec", "<u2"), ("score_me", "<i2"), ("score_them", "<i2"),
     ("state", "u1", (STATE_DIM // 8,)), ("crit", "u1", (CRITIC_EXTRA // 8,)),
-    ("tok", "u1", (SAMPLER_TOKEN_DIM // 8,)), ("qs", "u1", (MAX_Q * 5,)),
+    ("tok", "u1", (SAMPLER_TOKEN_DIM // 8,)), ("qs", "u1", (MAX_Q * 5,)), ("logp", "<f4"),
 ])
 assert REC.itemsize == REC_BYTES, REC.itemsize
 
@@ -58,15 +58,18 @@ def mover_seat(recs):
 class Buffer:
     """Records and options from one or more chunk files, in memory.
 
-    `target` is the value the critic and the player's move scores learn, in
-    points from the mover's view: the final margin, or a lambda-return
-    (`lambda_returns`) once a critic exists.
+    `target` is the value the critic (and, without --pg, the player's move
+    scores) learn, in points from the mover's view: the final margin, or a
+    lambda-return (`lambda_returns`) once a critic exists. `value` is that
+    critic's own estimate; target - value is the actor-critic advantage.
     """
 
     def __init__(self, recs, opts):
         self.recs = recs
         self.opts = opts
         self.target = recs["margin"].astype(np.float32)
+        # The old critic's value of each record (points), for advantages.
+        self.value = np.zeros(len(recs), dtype=np.float32)
 
     @staticmethod
     def load(prefixes):

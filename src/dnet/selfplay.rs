@@ -20,7 +20,9 @@
 //!  26 u16 decision index in the round           28 i16 my team's game score
 //!  30 i16 their game score
 //!  32 state flags (208 bytes)  240 critic hands (72)  312 sampler tokens (336)
-//! 648 48 × (u8 question, u8 answer, 3 bytes answer mask)  = 888 bytes
+//! 648 48 × (u8 question, u8 answer, 3 bytes answer mask)
+//! 888 f32 log-probability the actor gave the chosen option when it sampled
+//!     (--temperature > 0), else 0                       = 892 bytes
 //! ```
 //!
 //! A round's records are contiguous, in decision order (seats of the old
@@ -44,7 +46,7 @@ use super::feat::*;
 use super::nn::Player;
 use super::step::{bot_answer, Stepper};
 
-pub const REC_BYTES: usize = 888;
+pub const REC_BYTES: usize = 892;
 pub const OPT_BYTES: usize = MOVE_DIM / 8;
 
 #[derive(Clone, Debug)]
@@ -56,6 +58,9 @@ pub struct Config {
     pub seed: u64,
     /// Random move with this probability (net actor only).
     pub explore: f64,
+    /// If > 0, sample moves from softmax(scores / temperature) instead
+    /// (actor-critic; `explore` is then unused for moves).
+    pub temperature: f64,
     /// Flip a Tichu/Grand call with this probability (net actor only).
     pub call_explore: f64,
     /// Games advanced in lockstep per thread.
@@ -88,6 +93,7 @@ impl Config {
             threads: 1,
             seed: 1,
             explore: 0.0,
+            temperature: 0.0,
             call_explore: 0.0,
             batch: 64,
             random_scores: true,
@@ -427,8 +433,9 @@ fn worker(cfg: &Config, nets: &[Arc<Player>], t: usize, started: &AtomicUsize, t
                     DKind::Small => cfg.force_small,
                     _ => 0.0,
                 };
-                let i = explore(&v, cfg.explore, cfg.call_explore, force, &mut rng);
-                let p = record(g, view, q, f, i, i != greedy, false);
+                let (i, logp) = explore_sampled(&v, cfg.explore, cfg.temperature, cfg.call_explore, force, &mut rng);
+                let mut p = record(g, view, q, f, i, i != greedy, false);
+                p.rec[888..892].copy_from_slice(&logp.to_le_bytes());
                 g.recs.push(p);
                 g.step.answer(i);
             }

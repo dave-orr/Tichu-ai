@@ -86,7 +86,10 @@ PYEOF
   grep -q "chunk 2: self-play (dnet:" "$dir/run/log.txt"
   grep -q "eval dsearch:" "$dir/run/log.txt"
   test "$(wc -l < "$dir/run/log.jsonl")" -eq 3
-  echo "loop.py runs, resumes, and its models play"
+  "$PY" train/dnet/loop.py --dir "$dir/pg" --pg --small --chunk-rounds 12 --chunks 2 --eval-every 2 --eval-rounds 4 \
+    --eval-search-rounds 1 --threads 2 --device cpu >/dev/null
+  grep -q "player: validation.*entropy" "$dir/pg/log.txt"
+  echo "loop.py runs, resumes, and its models play (DMC and --pg)"
 else
   echo "PyTorch not installed: skipped the dnet training check"
 fi

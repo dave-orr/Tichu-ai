@@ -7,6 +7,10 @@ use tichu_engine::dnet::nn::{Critic, Player, Sampler};
 use tichu_engine::dnet::selfplay::{run, Config, OPT_BYTES, REC_BYTES};
 
 fn records(actor: &str, rounds: usize, name: &str) -> (Vec<u8>, Vec<u8>) {
+    records_with(actor, rounds, name, |_| {})
+}
+
+fn records_with(actor: &str, rounds: usize, name: &str, tweak: impl FnOnce(&mut Config)) -> (Vec<u8>, Vec<u8>) {
     let prefix = common::temp_path(name);
     let prefix = prefix.to_str().unwrap();
     let mut cfg = Config::new(actor, rounds);
@@ -25,6 +29,7 @@ fn records(actor: &str, rounds: usize, name: &str) -> (Vec<u8>, Vec<u8>) {
         cfg.rule_pass = 0.2;
         cfg.rule_partner_card = 0.3;
     }
+    tweak(&mut cfg);
     let (r, n) = run(&cfg, prefix).unwrap();
     assert_eq!(r, rounds);
     let rec = std::fs::read(format!("{prefix}.rec")).unwrap();
@@ -105,6 +110,27 @@ fn selfplay_records_with_the_net() {
     assert!(rec.chunks(REC_BYTES).any(|r| r[14] <= 1 && r[10] == 1));
 }
 
+/// Actor-critic self-play: moves sampled from the policy, each net record
+/// carrying the log-probability of its choice.
+#[test]
+fn selfplay_samples_from_the_policy() {
+    let dir = common::random_dnet_dir();
+    let (rec, opt) = records_with(&format!("dnet:{dir}/player.dnet"), 20, "dsp-pg", |c| {
+        c.temperature = 1.0;
+        c.explore = 0.0;
+    });
+    check_records(&rec, &opt);
+    let logp: Vec<f32> = rec
+        .chunks(REC_BYTES)
+        .filter(|r| r[18] & 2 == 0 && r[14] > 1)
+        .map(|r| f32::from_le_bytes(r[888..892].try_into().unwrap()))
+        .collect();
+    assert!(logp.iter().all(|&x| x.is_finite() && x <= 0.0));
+    assert!(logp.iter().filter(|&&x| x < -0.01).count() > logp.len() / 4, "the policy isn't being sampled");
+    // Sampled, so often not the top move.
+    assert!(rec.chunks(REC_BYTES).filter(|r| r[18] & 1 != 0).count() > 10);
+}
+
 #[test]
 fn random_models_load_and_pass_their_checks() {
     let dir = common::random_dnet_dir();
@@ -133,7 +159,7 @@ fn feature_sizes_are_pinned() {
     // train/dnet/common.py has the same numbers; change both together and
     // bump DFEATURE_VERSION.
     assert_eq!((STATE_DIM, MOVE_DIM, CRITIC_EXTRA, TOKEN_DIM, SAMPLER_TOKEN_DIM), (1664, 192, 576, 64, 2688));
-    assert_eq!((REC_BYTES, OPT_BYTES, MAX_QUESTIONS, Q_OUT, N_ANSWERS), (888, 24, 48, 20, 270));
+    assert_eq!((REC_BYTES, OPT_BYTES, MAX_QUESTIONS, Q_OUT, N_ANSWERS), (892, 24, 48, 20, 270));
     assert_eq!(DFEATURE_VERSION, 2);
 }
 
