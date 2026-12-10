@@ -111,7 +111,7 @@ What the slide doesn't say is how the nets learn. Here:
     (up to 8 drawn per chunk; `--pool-prob`, `--snap-every`). Their
     decisions aren't recorded.
 
-  Each decision with a choice (by the net, or by h2) is one record (888
+  Each decision with a choice (by the net, or by h2) is one record (892
   bytes plus 24 per option) that feeds all four trainers.
 - **Value targets**: a lambda-return per decision (`--lam 0.93`), not the
   final margin. A round's records are walked backwards over all four
@@ -139,6 +139,24 @@ What the slide doesn't say is how the nets learn. Here:
 Search is used only at play time. Search labels (`selfplay --q` in the old
 pipeline) would be the next thing to add if Monte Carlo targets plateau,
 as they did for `dmc1`.
+
+### Actor-critic (`--pg`, dnet2)
+
+The recipe above (dnet1) is Deep Monte Carlo: each move's score learns
+the value of playing it, the actor plays the top score, and exploration
+is random moves. With `--pg` the player is trained as a policy instead:
+
+- Self-play samples each move from softmax(scores) (`--temperature 1`);
+  each record keeps the log-probability of its choice.
+- The played move's log-probability is pushed by its advantage: the
+  lambda-return minus the value the critic of the chunk before gives the
+  position (it sees all four hands), standardised per batch, with PPO's
+  ratio clip (0.2) since the actor is one chunk behind.
+- Entropy bonus 0.04, falling to 0.01 over 200 chunks (`--entropy`).
+- No random moves, h2 seats, h2 passes or h2 imitation unless their
+  flags are given; forced calls and the older-player pool stay.
+- The teacher is distilled by KL between the two policies.
+- Play and evaluation take the top move.
 
 ## Running it
 

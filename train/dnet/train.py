@@ -140,7 +140,24 @@ def call_targets(critic, buf, idx, dev):
         return (expected_value(e[:, :VALUE_BINS]) - expected_value(e[:, VALUE_BINS:2 * VALUE_BINS])) / 100.0
 
 
-def player_loss(model, buf, idx, dev, critic=None, teacher=None, distill=1.0, bc=0.5, aux_w=1.0, stats=None):
+def padded(sc, owner, rows, n_rows, dev):
+    """Scores of each decision in `rows` as [len(rows), W] logits, padding at -1e4."""
+    n = np.bincount(owner, minlength=n_rows)
+    first = np.cumsum(n) - n
+    width = int(n[rows].max())
+    pos = first[rows][:, None] + np.arange(width)[None, :]
+    ok = torch.from_numpy(np.arange(width)[None, :] < n[rows][:, None]).to(dev)
+    g = sc[torch.from_numpy(np.where(ok.cpu().numpy(), pos, 0)).to(dev)]
+    return g.masked_fill(~ok, -1e4), ok
+
+
+def player_loss(model, buf, idx, dev, critic=None, teacher=None, distill=1.0, bc=0.5, aux_w=1.0, pg=False,
+                entropy=0.0, clip=0.2, stats=None):
+    """With pg=False, move scores regress onto the value (Deep Monte Carlo).
+    With pg=True they are policy logits (actor-critic, PPO-clipped): each
+    sampled choice is pushed by its advantage, value target minus the old
+    critic's value (`buf.value`), standardised per batch, with an entropy
+    bonus; the teacher is distilled by KL instead of MSE."""
     r = buf.recs[idx]
     state = unpack(r["state"], dev)
     trunk = model.trunk(state)
@@ -153,24 +170,39 @@ def player_loss(model, buf, idx, dev, critic=None, teacher=None, distill=1.0, bc
         sc = model.scores(trunk, opts, own).float()
         mv = np.nonzero(move)[0]
         played = sc[torch.from_numpy(chosen[mv]).to(dev)]
-        loss = loss + F.mse_loss(played, margin[torch.from_numpy(mv).to(dev)])
         rule = mv[(r["explored"][mv] & 2) != 0]
+        net = mv[(r["explored"][mv] & 2) == 0]
+        if not pg:
+            loss = loss + F.mse_loss(played, margin[torch.from_numpy(mv).to(dev)])
+        elif len(net):
+            g, ok = padded(sc, owner, net, len(idx), dev)
+            lp = F.log_softmax(g, -1)
+            tgt = torch.from_numpy(r["chosen"][net].astype(np.int64)).to(dev)
+            lp_a = lp.gather(1, tgt[:, None])[:, 0]
+            adv = (buf.target[idx[net]] - buf.value[idx[net]]) / 100.0
+            adv = torch.from_numpy(((adv - adv.mean()) / (adv.std() + 1e-6)).astype(np.float32)).to(dev)
+            ratio = torch.exp(lp_a - torch.from_numpy(r["logp"][net].astype(np.float32)).to(dev))
+            surr = torch.min(ratio * adv, ratio.clamp(1 - clip, 1 + clip) * adv)
+            ent = -(lp.exp() * lp).masked_fill(~ok, 0).sum(-1)
+            loss = loss - surr.mean() - entropy * ent.mean()
+            if stats is not None:
+                stats["entropy"].append(ent.detach().cpu())
         if bc > 0 and len(rule):
             # Imitate rule-bot choices (the warm-up chunks): cross-entropy of
             # softmax(scores) over each decision's options.
-            n = np.bincount(owner, minlength=len(idx))
-            first = np.cumsum(n) - n
-            width = int(n[rule].max())
-            pos = first[rule][:, None] + np.arange(width)[None, :]
-            ok = np.arange(width)[None, :] < n[rule][:, None]
-            g = sc[torch.from_numpy(np.where(ok, pos, 0)).to(dev)]
-            g = g.masked_fill(~torch.from_numpy(ok).to(dev), -1e4)
+            g, _ = padded(sc, owner, rule, len(idx), dev)
             tgt = torch.from_numpy(r["chosen"][rule].astype(np.int64)).to(dev)
             loss = loss + bc * F.cross_entropy(g, tgt)
         if teacher is not None:
             with torch.no_grad():
                 ts = teacher.scores(teacher.trunk(state), opts, own).float()
-            loss = loss + distill * F.mse_loss(sc, ts)
+            if pg and len(mv):
+                g, _ = padded(sc, owner, mv, len(idx), dev)
+                tg, _ = padded(ts, owner, mv, len(idx), dev)
+                loss = loss + distill * F.kl_div(F.log_softmax(g, -1), F.log_softmax(tg, -1), log_target=True,
+                                                 reduction="batchmean")
+            else:
+                loss = loss + distill * F.mse_loss(sc, ts)
         if stats is not None:
             # Did the net's top option match the one played (non-explored)?
             n = np.bincount(owner, minlength=len(idx))
@@ -181,8 +213,9 @@ def player_loss(model, buf, idx, dev, critic=None, teacher=None, distill=1.0, bc
                     continue
                 s = scn[first[k]:first[k] + n[k]]
                 stats["agree"].append(float(np.argmax(s) == r["chosen"][k]))
-            stats["q"].append(played.detach().cpu())
-            stats["qm"].append(margin[torch.from_numpy(mv).to(dev)].cpu())
+            if not pg:
+                stats["q"].append(played.detach().cpu())
+                stats["qm"].append(margin[torch.from_numpy(mv).to(dev)].cpu())
     call = r["kind"] <= SMALL
     rule_call = call & ((r["explored"] & 2) != 0)
     if bc > 0 and rule_call.any():
@@ -267,7 +300,7 @@ def usable(buf, what):
 
 def report(what, model, buf, idx, dev, extra, bs=512):
     model.eval()
-    stats = {k: [] for k in ["ev", "m", "agree", "q", "qm", "call_pred", "call_tgt", "nll", "n", "hit", "uni"]}
+    stats = {k: [] for k in ["ev", "m", "agree", "q", "qm", "call_pred", "call_tgt", "nll", "n", "hit", "uni", "entropy"]}
     losses = []
     with torch.no_grad():
         for s in range(0, min(len(idx), 20000), bs):
@@ -285,6 +318,8 @@ def report(what, model, buf, idx, dev, extra, bs=512):
         out["q_r2"] = r2(stats["q"], stats["qm"])
     if stats["agree"]:
         out["agree"] = float(np.mean(stats["agree"]))
+    if stats["entropy"]:
+        out["entropy"] = float(torch.cat(stats["entropy"]).mean())
     if stats["call_pred"]:
         out["call_r2"] = r2(stats["call_pred"], stats["call_tgt"])
     if stats["n"]:
@@ -367,6 +402,8 @@ def main():
     ap.add_argument("--lam", type=float, default=1.0,
                     help="value targets: lambda-returns bootstrapped from --critic (1 = the final margin)")
     ap.add_argument("--aux", type=float, default=1.0, help="weight of the player's side tasks")
+    ap.add_argument("--pg", action="store_true", help="actor-critic: move scores are a policy (needs --critic)")
+    ap.add_argument("--entropy", type=float, default=0.02, help="--pg: entropy bonus")
     ap.add_argument("--width", type=int)
     ap.add_argument("--blocks", type=int)
     ap.add_argument("--device")
@@ -386,11 +423,15 @@ def main():
     print(f"{a.what}: {n_params(model) / 1e6:.2f}M weights")
     extra = {}
     critic = load_checkpoint(a.critic, dev)[0].eval() if a.critic else None
-    if critic is not None and a.lam < 1:
-        buf.target = lambda_returns(critic_values(critic, buf, dev), buf.recs, a.lam)
+    if critic is not None:
+        buf.value = critic_values(critic, buf, dev)
+        if a.lam < 1:
+            buf.target = lambda_returns(buf.value, buf.recs, a.lam)
     if a.what in ("player", "teacher"):
         extra["bc"] = a.bc
         extra["aux_w"] = a.aux
+        extra["pg"] = a.pg
+        extra["entropy"] = a.entropy
         if critic is not None:
             extra["critic"] = critic
         if a.teacher and a.what == "player":

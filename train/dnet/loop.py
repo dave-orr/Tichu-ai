@@ -30,6 +30,13 @@ Each chunk:
    opponents). Every --eval-every chunks: `tichu arena` of the player against h2, and
    of the search bot against the player; the models are kept in snaps/.
 
+--pg switches the player to actor-critic: self-play samples moves from
+softmax(scores) (no random moves), and the move scores are trained as a
+policy, PPO-clipped, on advantages (lambda-return minus the previous
+critic's value, from the all-hands critic) with an entropy bonus of 0.04
+falling to 0.01 over 200 chunks. It also turns off the h2 mixing and
+imitation (their flags turn them back on). Evaluation plays the top move.
+
 Stop it any time; re-running the same command resumes after the last
 finished chunk. Logs: log.txt, log.jsonl.
 """
@@ -74,19 +81,27 @@ def main():
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--sampler-every", type=int, default=1, help="train the sampler every N chunks")
     ap.add_argument("--no-teacher", action="store_true", help="train the player directly, no 1024-wide teacher")
-    ap.add_argument("--bc", type=float, default=0.5, help="weight of imitating the warm-up chunks' h2 choices")
-    ap.add_argument("--explore", type=float, nargs="+", default=[0.04, 0.01], metavar="RATE",
+    ap.add_argument("--pg", action="store_true",
+                    help="actor-critic: the player is a policy, sampled in self-play and trained on the critic's "
+                         "advantages with an entropy bonus; no random moves, h2 seats, h2 passes or imitation "
+                         "unless their flags are given")
+    ap.add_argument("--entropy", type=float, nargs="+", default=[0.04, 0.01], metavar="W",
+                    help="--pg: entropy bonus START [END], falling linearly over --entropy-chunks")
+    ap.add_argument("--entropy-chunks", type=int, default=200)
+    ap.add_argument("--temperature", type=float, default=1.0, help="--pg: self-play samples softmax(scores / T)")
+    ap.add_argument("--bc", type=float, default=None, help="weight of imitating the warm-up chunks' h2 choices")
+    ap.add_argument("--explore", type=float, nargs="+", default=None, metavar="RATE",
                     help="random-move rate: START [END], falling linearly over --explore-chunks")
     ap.add_argument("--explore-chunks", type=int, default=100)
     ap.add_argument("--call-explore", type=float, default=0.1, help="drop a call the net wants")
     ap.add_argument("--force-grand", type=float, default=0.03, help="force a Grand the net declined")
     ap.add_argument("--force-small", type=float, default=0.03, help="force a Small Tichu the net declined")
-    ap.add_argument("--h2-partner", type=float, default=0.05, help="rounds with one seat played by h2")
-    ap.add_argument("--h2-opponents", type=float, default=0.03, help="rounds with one team played by h2")
-    ap.add_argument("--rule-pass", type=float, nargs=2, default=[0.08, 0.015], metavar=("START", "END"),
+    ap.add_argument("--h2-partner", type=float, default=None, help="rounds with one seat played by h2")
+    ap.add_argument("--h2-opponents", type=float, default=None, help="rounds with one team played by h2")
+    ap.add_argument("--rule-pass", type=float, nargs=2, default=None, metavar=("START", "END"),
                     help="share of passes made by h2, falling linearly from START to END over --rule-pass-chunks")
     ap.add_argument("--rule-pass-chunks", type=int, default=100)
-    ap.add_argument("--rule-partner-card", type=float, default=0.15, help="else h2 picks the partner card")
+    ap.add_argument("--rule-partner-card", type=float, default=None, help="else h2 picks the partner card")
     ap.add_argument("--snap-every", type=int, default=10, help="keep the player in pool/ every N chunks")
     ap.add_argument("--pool-prob", type=float, default=0.15, help="rounds where one team is an older player from pool/")
     ap.add_argument("--pool-size", type=int, default=8, help="older players drawn from pool/ per chunk")
@@ -100,6 +115,12 @@ def main():
     ap.add_argument("--device")
     ap.add_argument("--small", action="store_true", help="tiny models, for a smoke test")
     a = ap.parse_args()
+    # Defaults that differ between the two recipes (DMC with h2 mixed in, or --pg).
+    for k, dmc, pg in [("bc", 0.5, 0.0), ("explore", [0.04, 0.01], [0.0]), ("h2_partner", 0.05, 0.0),
+                       ("h2_opponents", 0.03, 0.0), ("rule_pass", [0.08, 0.015], [0.0, 0.0]),
+                       ("rule_partner_card", 0.15, 0.0)]:
+        if getattr(a, k) is None:
+            setattr(a, k, pg if a.pg else dmc)
 
     dev = device_of(a.device)
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -162,6 +183,8 @@ def main():
                 "--force-grand", str(a.force_grand), "--force-small", str(a.force_small),
                 "--h2-partner", str(a.h2_partner), "--h2-opponents", str(a.h2_opponents),
                 "--rule-pass", f"{rule_pass:.4f}", "--rule-partner-card", str(a.rule_partner_card)]
+        if a.pg:
+            args += ["--temperature", str(a.temperature)]
         if pool and a.pool_prob > 0:
             args += ["--pool", ",".join(pool), "--pool-prob", str(a.pool_prob)]
         if a.threads:
@@ -205,13 +228,18 @@ def main():
         log(f"chunk {i}: training on {len(buf)} records ({len(prefixes)} chunks), {steps} steps per model, "
             f"{c_steps} for the critic")
         result = dict(chunk=i, records=len(buf))
-        if a.lam < 1 and os.path.exists(ck("critic")):
-            # Bootstrapped targets from the critic as it was before this chunk.
+        if os.path.exists(ck("critic")):
+            # Values, bootstrapped targets and advantages from the critic as it was before this chunk.
             old = load_checkpoint(ck("critic"), dev)[0]
-            buf.target = lambda_returns(critic_values(old, buf, dev), buf.recs, a.lam)
+            buf.value = critic_values(old, buf, dev)
             del old
-            m = buf.recs["margin"].astype(np.float32)
-            log(f"  lambda-returns (lam {a.lam}): mean |target - margin| {np.abs(buf.target - m).mean():.1f} points")
+            if a.lam < 1:
+                buf.target = lambda_returns(buf.value, buf.recs, a.lam)
+                m = buf.recs["margin"].astype(np.float32)
+                log(f"  lambda-returns (lam {a.lam}): mean |target - margin| {np.abs(buf.target - m).mean():.1f} points")
+        e0, e1 = a.entropy[0], a.entropy[-1]
+        ent = e0 + (e1 - e0) * min(1.0, i / max(1, a.entropy_chunks))
+        pextra = dict(bc=a.bc, aux_w=a.aux, pg=a.pg, entropy=ent)
 
         def fit(what, kind_ckpt, extra=None, bs=a.batch, n=steps):
             model, opt = load_or_build(what, ck(kind_ckpt), dev, cfgs[what])
@@ -224,8 +252,8 @@ def main():
         export(critic, cur("critic"))
         teacher = None
         if not a.no_teacher:
-            teacher = fit("teacher", "teacher", dict(critic=critic, bc=a.bc, aux_w=a.aux)).eval()
-        extra = dict(critic=critic, bc=a.bc, aux_w=a.aux)
+            teacher = fit("teacher", "teacher", dict(pextra, critic=critic)).eval()
+        extra = dict(pextra, critic=critic)
         if teacher is not None:
             extra["teacher"] = teacher
         player = fit("player", "player", extra)

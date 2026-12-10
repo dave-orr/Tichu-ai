@@ -243,6 +243,35 @@ impl Bot for DnetBot {
 /// ε-greedy choice for self-play: a uniformly random option with
 /// probability `eps`; a call the net wants is dropped with probability
 /// `call_eps`, and one it declines is forced with probability `force`.
+/// softmax(scores / temp): the policy the actor-critic trainer learns.
+pub fn policy(s: &[f32], temp: f64) -> Vec<f64> {
+    let m = s.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    let e: Vec<f64> = s.iter().map(|&x| (((x - m) as f64) / temp).exp()).collect();
+    let z: f64 = e.iter().sum();
+    e.into_iter().map(|x| x / z).collect()
+}
+
+/// The self-play choice and the log-probability the actor gave it. With
+/// `temp > 0` moves are sampled from `policy(scores, temp)` (actor-critic);
+/// else the top move, or with probability `eps` a uniformly random one.
+/// Calls: the call head's choice, flipped as `explore` describes.
+pub fn explore_sampled<R: Rng>(v: &Verdict, eps: f64, temp: f64, call_eps: f64, force: f64, rng: &mut R) -> (usize, f32) {
+    if let (Verdict::Scores(s), true) = (v, temp > 0.0) {
+        let p = policy(s, temp);
+        let mut x = rng.gen::<f64>();
+        let mut i = p.len() - 1;
+        for (k, &pk) in p.iter().enumerate() {
+            if x < pk {
+                i = k;
+                break;
+            }
+            x -= pk;
+        }
+        return (i, p[i].max(1e-30).ln() as f32);
+    }
+    (explore(v, eps, call_eps, force, rng), 0.0)
+}
+
 pub fn explore<R: Rng>(v: &Verdict, eps: f64, call_eps: f64, force: f64, rng: &mut R) -> usize {
     match v {
         Verdict::Scores(s) => {

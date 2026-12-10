@@ -68,6 +68,7 @@ usage:
       --actor NAME    dnet:PATH (a player .dnet) or any bot (default h2)
       --rounds N      rounds to play (default 1000)
       --explore P     dnet actor: a random option with probability P
+      --temperature T dnet actor: sample moves from softmax(scores / T) instead (actor-critic)
       --call-explore P  dnet actor: drop a Tichu / Grand call the net wants with probability P
       --force-grand P, --force-small P
                       dnet actor: force a Grand / Small Tichu call the net declined
@@ -314,6 +315,7 @@ fn main() {
                 threads: args.num("threads").unwrap_or_else(|| ArenaConfig::default().threads),
                 seed,
                 explore: args.num("explore").unwrap_or(0.0),
+                temperature: args.num("temperature").unwrap_or(0.0),
                 call_explore: args.num("call-explore").unwrap_or(0.0),
                 batch: args.num("batch").unwrap_or(64),
                 random_scores: !args.has("zero-scores"),
