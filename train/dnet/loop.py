@@ -110,7 +110,10 @@ def main():
     if a.init_dir and not os.path.exists(os.path.join(d, "ckpt", "player.pt")):
         for f in os.listdir(os.path.join(a.init_dir, "ckpt")):
             shutil.copy(os.path.join(a.init_dir, "ckpt", f), os.path.join(d, "ckpt", f))
-    logf = open(os.path.join(d, "log.txt"), "a")
+    # The arena prints ± and −: keep them readable in console.txt (a cp1252
+    # pipe on Windows) and in log.txt.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    logf = open(os.path.join(d, "log.txt"), "a", encoding="utf-8")
     jlog = open(os.path.join(d, "log.jsonl"), "a")
 
     def log(msg):
@@ -164,7 +167,8 @@ def main():
         if a.threads:
             args += ["--threads", str(a.threads)]
         log(f"chunk {i}: self-play ({actor})")
-        return subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True), out
+        return subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                encoding="utf-8", errors="replace"), out
 
     def finish(p, out):
         text = p.communicate()[0]
@@ -246,7 +250,7 @@ def main():
                 if n <= 0:
                     continue
                 out = subprocess.run([tichu, "arena", x, y, "--rounds", str(n), "--seed", "77"],
-                                     capture_output=True, text=True)
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace")
                 m = re.search(r"margin per deal \(.*\): ([-+0-9.]+) ± ([0-9.]+)", out.stdout)
                 log(f"  eval {x} vs {y}: " + (f"{m.group(1)} ± {m.group(2)} over {n} deals" if m else out.stdout + out.stderr))
                 if m:
