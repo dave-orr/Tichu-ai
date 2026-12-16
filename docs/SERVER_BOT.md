@@ -7,31 +7,18 @@ moves). Games with AI seats aren't Elo-rated.
 
 ## The bot
 
-`best[:NET]` (in `src/bots/mod.rs`) is:
-
-- card play: `search:NET`, the net's top 3 moves checked by 24 guessed deals
-  each, exact two-player endgames (NET defaults to `nets/v4-gen3.tnet`);
-- Grand Tichu: learned model `nets/calls3-m3.tcall`;
-- Small Tichu: learned model `nets/calls1-m1.tcall`;
-- passing: h2's rules, except the partner card, which a learned model
-  (`nets/pass1-p1.tpass`) picks when it predicts a gain of over 5 points;
-- bombs out of turn, the wish and the Dragon gift: h2's rules.
-
-The four model files (1.5 MB + 2 × 0.9 MB + 0.5 MB) are committed in `nets/`. A bot
-host needs a checkout and the `tichu` binary; nothing else (no Python, no
-GPU).
+`best` (in `src/bots/mod.rs`) is `dnet:nets/dnet2-c999.dnet`: one deep net
+that makes every decision (calls, the pass, plays, bombs, the wish, the
+Dragon gift), with no search and no hand-written rules. See the README
+section on `best` for how it was measured. The model file (22 MB) is
+committed in `nets/`. A bot host needs a checkout and the `tichu` binary;
+nothing else (no Python, no GPU).
 
 ## Decision speed
 
-`cargo run --release --example decision_time -- best h2 40` times every
-decision on one thread. See the README section on `best` for the numbers: about 0.12 s per play on average, 0.3 s at p99.
-Plays are the only slow decisions; calls, passes, bombs, wishes and Dragon
-gifts take under 0.1 s. Forced plays (one legal option) are instant.
-
-One table with three bots needs about one core while a bot is thinking, and
-bots think one at a time (it's one seat's turn), so a small VPS core per
-concurrent table is plenty. Search could use several threads per decision if
-the tail ever matters.
+`cargo run --release --example decision_time -- best h2 10` times every
+decision on one thread: about 4 ms per play and 13 ms per pass. The seats a
+`tichu live` process plays share one copy of the net in memory.
 
 ## What the server offers today
 

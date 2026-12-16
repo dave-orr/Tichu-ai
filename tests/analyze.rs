@@ -65,6 +65,18 @@ fn every_turn_is_answered_deterministically() {
     assert!(s["decisions"][0]["suggestion"]["type"].is_string());
 }
 
+/// The server's hand review runs `analyze --bot best` (dave-orr/tichu,
+/// aiEngine.ts): the live bot's committed model must load and answer.
+#[test]
+fn the_live_bot_reviews_hands() {
+    let (json, _) = server_round_log_json("h2", 11, false, true);
+    let log: RoundLog = serde_json::from_value(json).unwrap();
+    let a = analyze(&log, "best", 2).unwrap();
+    assert_eq!(a.passes.len(), 4);
+    assert!(a.decisions.len() > 10);
+    assert_eq!(a, analyze(&log, "best", 1).unwrap());
+}
+
 #[test]
 fn rejects_unknown_bots_and_old_logs() {
     let (mut json, _) = server_round_log_json("h2", 1, false, true);

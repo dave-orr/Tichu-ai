@@ -103,6 +103,8 @@ pub fn bot_specs() -> Vec<String> {
         "pass2~o:heuristic",
         "pass2~mpdx:random",
         "pass2:pimc2",
+        // The live bot, from its committed model file (nets/).
+        "best",
     ]
     .iter()
     .map(|s| s.to_string())

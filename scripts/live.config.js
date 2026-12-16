@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 
 const repo = path.join(__dirname, '..');
-// The bot spec (default: `best`, the strongest assembled bot; see
+// The bot spec (default: `best`, the dnet2 net; see
 // src/bots/mod.rs). Model paths are relative to the repo (pm2's cwd below).
 const BOT = process.env.BOT || 'best';
 

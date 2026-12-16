@@ -131,39 +131,32 @@ Rough speed on 4 cores: ~4,000 heuristic-vs-heuristic rounds/s;
 
 ## The strongest bot: `best`
 
-`best` puts the strongest pieces together: card play by `search:` over the
-v4 gen3 net (`nets/v4-gen3.tnet`, from `runs/v4/gen3.tnet`), learned
-Grand Tichu calls (`nets/calls3-m3.tcall`) and learned Small Tichu calls
-(`nets/calls1-m1.tcall`), and the learned partner card of the pass
-(`nets/pass1-p1.tpass`, when it beats h2's by over 5 points; Dec 2026,
-+9.8 ± 9.0 per deal over 1000 deals vs the same bot without it); the rest
-of passing, bombs out of turn, the wish and the Dragon gift are h2's. `best:NET` swaps in another net. The three model
-files `best` uses are committed in `nets/` (everything else trained stays in
-the desktop's `runs/`, not in git); paths are relative to the working
-directory.
+`best` is the live bot: `dnet:nets/dnet2-c999.dnet`, the final player net of
+the dnet2 run (actor-critic self-play, `train/dnet/`, `runs/dnet2`). One net
+makes every decision: Grand and Small Tichu calls, the pass, plays, bombs out
+of turn, the wish and the Dragon gift. No search and no h2 rules. The model
+file (22 MB) is committed in `nets/`; the path is relative to the working
+directory. It replaced the assembled bot of Nov 2026 (`search:` over the v4
+gen3 net plus learned call and pass models, with h2's rules for the rest),
+called "old `best`" below.
 
-Full games to 1000, duplicate, Nov 2026 (`tichu arena best B --games N`):
+Against old `best`, Dec 2026, duplicate, seed 77:
 
-| B | game pairs | best wins | margin per game |
-|---|---|---|---|
-| `search:runs/v4/gen3.tnet` (same play, v2 calls) | 1000 | **58.0% ± 1.8** | +0 ± 27 |
-| `net:runs/v4/gen3.tnet` (no search, v2 calls) | 1235 | **66.4% ± 1.6** | +159 ± 24 |
-| `h2` | 273 | 93.8% ± 2.0 | +756 ± 37 |
+| match | size | result |
+|---|---|---|
+| full games to 1000 (`--games 1000`) | 1000 game pairs | **wins 60.1% ± 2.0**, +389.6 ± 35.5 per game |
+| single deals (`--rounds 2000`) | 2000 deals | +23.4 ± 6.3 per deal |
+| `dsearch:` over dnet2 vs old `best` | 400 deals | +23.4 ± 13.4 per deal (search adds nothing) |
 
-Search alone: `search:gen3` beats `net:gen3` by +13.5 ± 4.3 per deal
-(1000 deals). Against the same card play the learned calls win 58% of games
-with no point margin at all: they call far more (about 4.6 Grands and 2
-Tichus per game against 1.4 and 1 for v2, success 56% and 52%), trading
-points for game wins. An Oct 2026 comparison with human
-calls found the model weaker than humans in close games, so expect less
-against people than against v2.
+Against `h2`: +101.3 ± 5.2 per deal over 2000 deals (old `best`: +98.2 ±
+5.9). Its calls succeed far more often than old `best`'s did in the game
+match (Tichu 75% against 42%, Grand 75% against 43%), and it goes out first
+55% of the time.
 
-Decision time (`cargo run --release --example decision_time -- best h2 40`,
-one thread, with the desktop otherwise busy): plays average 0.12–0.16 s,
-p90 0.25–0.27 s, p99 0.3–0.6 s, worst seen 4.2 s; calls and passes under
-0.15 s; forced plays, bombs, wishes and Dragon gifts instant. About 1.2 s of
-thinking per seat per round. What putting it on the live server would take
-is in [docs/SERVER_BOT.md](docs/SERVER_BOT.md).
+Decision time (`cargo run --release --example decision_time -- best h2 10`,
+one thread): about 4 ms per play and 13 ms per pass, against old `best`'s
+0.1 s per play. What putting it on the live server would take is in
+[docs/SERVER_BOT.md](docs/SERVER_BOT.md).
 
 `arena --progress FILE` appends one JSON line per finished deal or game, so
 long matches can be watched (and combined across seeds); game mode now
