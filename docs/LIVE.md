@@ -63,10 +63,10 @@ Once (on the host):
    `echo "BOT_TOKEN=$(openssl rand -hex 24)" >> ~/tichu/server/.env`.
 2. Install Rust (`curl https://sh.rustup.rs -sSf | sh`), clone this repo next
    to `~/tichu`, and `cargo build --release`.
-3. Nothing to copy: the model files the default `best` needs (search on the
-   v4 gen3 net plus the learned Grand and Small calls; about 0.12 s a play on
-   one core) are committed in `nets/`. `best:PATH` swaps the net; a net that
-   isn't in `nets/` has to be copied to the host by hand.
+3. Nothing to copy: the model file the default `best` needs (the dnet2
+   net, a few ms a decision on one core) is committed in `nets/`. Another
+   bot spec (`BOT_SPEC=dnet:PATH` on the deploy) works too, but a model
+   that isn't in `nets/` has to be copied to the host by hand.
 4. Run `~/tichu/scripts/deploy.sh`: it builds this checkout and starts it
    under pm2 as `tichu-bot` (`scripts/live.config.js`, which reads
    `BOT_TOKEN` and `PORT` from `../tichu/server/.env`, so the secret lives in
