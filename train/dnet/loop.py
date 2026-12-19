@@ -37,6 +37,9 @@ critic's value, from the all-hands critic) with an entropy bonus of 0.04
 falling to 0.01 over 200 chunks. It also turns off the h2 mixing and
 imitation (their flags turn them back on). Evaluation plays the top move.
 
+--lr START END lowers the learning rate linearly over --lr-chunks;
+--eval-vs BOT adds fixed opponents to the evaluation.
+
 Stop it any time; re-running the same command resumes after the last
 finished chunk. Logs: log.txt, log.jsonl.
 """
@@ -59,7 +62,7 @@ import numpy as np
 import torch
 
 from common import Buffer, chunk_prefixes, device_of
-from models import export, load_checkpoint, n_params, save_checkpoint
+from models import export, load_checkpoint, n_params, save_checkpoint, write_atomic
 from train import DEFAULTS, critic_values, lambda_returns, load_or_build, train
 
 
@@ -78,7 +81,9 @@ def main():
     ap.add_argument("--max-steps", type=int, default=4000)
     ap.add_argument("--batch", type=int, default=512)
     ap.add_argument("--sampler-batch", type=int, default=128)
-    ap.add_argument("--lr", type=float, default=2e-4)
+    ap.add_argument("--lr", type=float, nargs="+", default=[2e-4], metavar="LR",
+                    help="learning rate: START [END], falling linearly over --lr-chunks")
+    ap.add_argument("--lr-chunks", type=int, default=1000)
     ap.add_argument("--sampler-every", type=int, default=1, help="train the sampler every N chunks")
     ap.add_argument("--no-teacher", action="store_true", help="train the player directly, no 1024-wide teacher")
     ap.add_argument("--pg", action="store_true",
@@ -110,6 +115,10 @@ def main():
     ap.add_argument("--eval-every", type=int, default=5)
     ap.add_argument("--eval-rounds", type=int, default=2000)
     ap.add_argument("--eval-search-rounds", type=int, default=200)
+    ap.add_argument("--eval-vs", nargs="+", default=[], metavar="BOT",
+                    help="also play the player against these bots (--eval-rounds deals each)")
+    ap.add_argument("--seed-base", type=int, default=1000,
+                    help="chunk i's deals use seed SEED_BASE + i (a run started with --init-dir wants fresh deals)")
     ap.add_argument("--threads", type=int, default=0, help="self-play threads (default: all)")
     ap.add_argument("--tichu", default=None, help="the tichu binary (default target/release/tichu)")
     ap.add_argument("--device")
@@ -179,7 +188,7 @@ def main():
         if len(pool) > a.pool_size:
             pool = random.Random(i).sample(pool, a.pool_size)
         args = [tichu, "dselfplay", "--actor", actor, "--rounds", str(a.chunk_rounds), "--out", out + ".part",
-                "--explore", f"{explore:.4f}", "--call-explore", str(a.call_explore), "--seed", str(1000 + i),
+                "--explore", f"{explore:.4f}", "--call-explore", str(a.call_explore), "--seed", str(a.seed_base + i),
                 "--force-grand", str(a.force_grand), "--force-small", str(a.force_small),
                 "--h2-partner", str(a.h2_partner), "--h2-opponents", str(a.h2_opponents),
                 "--rule-pass", f"{rule_pass:.4f}", "--rule-partner-card", str(a.rule_partner_card)]
@@ -206,6 +215,13 @@ def main():
     if done >= a.chunks:
         log(f"already ran {done} chunks")
         return
+
+    # Chunks past the last finished one may be cut short (a crash or power
+    # loss mid-write): play them again.
+    for p in glob.glob(os.path.join(d, "chunks", "c*")):
+        m = re.match(r"c(\d+)\.", os.path.basename(p))
+        if m and int(m.group(1)) >= done:
+            os.remove(p)
 
     running = None
     i = done
@@ -239,11 +255,13 @@ def main():
                 log(f"  lambda-returns (lam {a.lam}): mean |target - margin| {np.abs(buf.target - m).mean():.1f} points")
         e0, e1 = a.entropy[0], a.entropy[-1]
         ent = e0 + (e1 - e0) * min(1.0, i / max(1, a.entropy_chunks))
+        lr = a.lr[0] + (a.lr[-1] - a.lr[0]) * min(1.0, i / max(1, a.lr_chunks))
+        result["lr"] = lr
         pextra = dict(bc=a.bc, aux_w=a.aux, pg=a.pg, entropy=ent)
 
         def fit(what, kind_ckpt, extra=None, bs=a.batch, n=steps):
             model, opt = load_or_build(what, ck(kind_ckpt), dev, cfgs[what])
-            model, opt, rep = train(what, model, buf, n, bs, a.lr, opt, dev, log=log, extra=extra or {})
+            model, opt, rep = train(what, model, buf, n, bs, lr, opt, dev, log=log, extra=extra or {})
             save_checkpoint(model, opt, ck(kind_ckpt))
             result[what] = rep
             return model
@@ -274,6 +292,7 @@ def main():
                 if os.path.exists(cur(k)):
                     shutil.copy(cur(k), os.path.join(snap, f"{k}.dnet"))
             for (x, y, n) in [(f"dnet:{snap}/player.dnet", "h2", a.eval_rounds),
+                              *[(f"dnet:{snap}/player.dnet", b, a.eval_rounds) for b in a.eval_vs],
                               (f"dsearch:{snap}", f"dnet:{snap}/player.dnet", a.eval_search_rounds)]:
                 if n <= 0:
                     continue
@@ -284,7 +303,7 @@ def main():
                 if m:
                     result.setdefault("eval", {})[f"{x.split(':')[0]} vs {y.split(':')[0]}"] = [float(m.group(1)), float(m.group(2)), n]
         jl(**result)
-        json.dump(dict(chunk=i), open(state_path, "w"))
+        write_atomic(state_path, lambda f: f.write(json.dumps(dict(chunk=i)).encode()))
         if not a.keep_chunks:
             all_p = chunk_prefixes(os.path.join(d, "chunks"))
             keep = set(prefixes)

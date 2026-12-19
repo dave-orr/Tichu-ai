@@ -6,6 +6,7 @@ layer norm, dense, ReLU, dense, add back to its input.
 
 import copy
 import json
+import os
 import struct
 
 import numpy as np
@@ -177,25 +178,36 @@ def export(model, path, extra=None):
     header = dict(kind=kind_of(model), version=DFEATURE_VERSION, tensors=tensors, check=check_example(model),
                   **model.cfg, **(extra or {}))
     hb = json.dumps(header).encode()
-    import os
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
+
+    def write(f):
         f.write(b"DNET")
         f.write(struct.pack("<I", len(hb)))
         f.write(hb)
         for k, v in sd.items():
             f.write(v.numpy().astype("<f4").tobytes())
-    os.replace(tmp, path)
+
+    write_atomic(path, write)
 
 
 def build(kind, cfg):
     return {"player": Player, "critic": Critic, "sampler": Sampler}[kind](**cfg)
 
 
+def write_atomic(path, write):
+    """Write a file through write(f) so a crash or power loss leaves the old or the new one, never half."""
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        write(f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
 def save_checkpoint(model, opt, path, step=0):
-    torch.save(dict(kind=kind_of(model), cfg=model.cfg, model=model.state_dict(),
-                    opt=opt.state_dict() if opt else None, step=step), path)
+    ck = dict(kind=kind_of(model), cfg=model.cfg, model=model.state_dict(),
+              opt=opt.state_dict() if opt else None, step=step)
+    write_atomic(path, lambda f: torch.save(ck, f))
 
 
 def load_checkpoint(path, device):

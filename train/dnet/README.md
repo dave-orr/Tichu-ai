@@ -185,6 +185,17 @@ loop and its self-play process; Stop then Start resumes after the last
 finished chunk. Run `cargo build --release` first. For another run, copy
 the folder and change the name in the file.
 
+**dnet3** (started 2026-12-19) carries dnet2 on from its last checkpoint:
+`--lr 2e-4 5e-5 --lr-chunks 4000`, `--entropy 0.01 0.005 --entropy-chunks
+4000`, fresh deals (`--seed-base 100000`), six of dnet2's players in the
+pool, the sampler trained every 4th chunk, and every 25 chunks an
+evaluation against h2 and against dnet2's final player (`--eval-vs`).
+Its `run.cmd` runs a copy of the code and `tichu.exe` kept in
+`runs/dnet3/code`, so switching branches or rebuilding doesn't disturb
+it, and tries again 90 s after a crash. The scheduled task `tichu-dnet3`
+starts it at logon. To keep a run from coming back after a reboot,
+disable its task as well as stopping it.
+
 **Leak test:** `swapping_hidden_cards_changes_nothing_the_mover_sees` in
 `tests/dnet.rs` shuffles the hidden cards among the other hands at many
 points of real rounds and checks that the view, the features, the

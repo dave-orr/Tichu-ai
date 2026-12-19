@@ -82,7 +82,9 @@ print("lambda-returns: records in round order, seats and signs consistent")
 PYEOF
   lp=(train/dnet/loop.py --dir "$dir/run" --small --chunk-rounds 12 --eval-every 3 --eval-rounds 4 --eval-search-rounds 1 --threads 2 --device cpu)
   "$PY" "${lp[@]}" --chunks 2 >/dev/null
-  "$PY" "${lp[@]}" --chunks 3 >/dev/null
+  echo junk > "$dir/run/chunks/c00002.rec"   # a chunk cut short by a crash is played again
+  "$PY" "${lp[@]}" --chunks 3 --lr 2e-4 5e-5 --lr-chunks 4 --eval-vs h2 --seed-base 50 >/dev/null
+  grep -q '"lr": 0.000125' "$dir/run/log.jsonl"
   grep -q "chunk 2: self-play (dnet:" "$dir/run/log.txt"
   grep -q "eval dsearch:" "$dir/run/log.txt"
   test "$(wc -l < "$dir/run/log.jsonl")" -eq 3
