@@ -254,8 +254,10 @@ pub fn rebuild(view: &PlayerView, deal: &Deal, rng: &mut StdRng) -> GameState {
     st
 }
 
-/// Value (points, for `me`'s team) of each rollout's end: the real margin
-/// if the round is over, else the critic from the mover's seat.
+/// Value (for `me`'s team, in the critic's units) of each rollout's end:
+/// the real outcome if the round is over (its margin, or its win equity
+/// for a critic trained on win probability), else the critic from the
+/// mover's seat.
 fn leaf_values(critic: &Critic, leaves: &mut [Stepper], me: Seat) -> Vec<f32> {
     let mut out = vec![0.0; leaves.len()];
     let mut rows = vec![];
@@ -264,8 +266,7 @@ fn leaf_values(critic: &Critic, leaves: &mut [Stepper], me: Seat) -> Vec<f32> {
         match st.query().cloned() {
             None => {
                 let r = st.state.last_result().expect("finished rollout without a result");
-                let t = team_for_seat(me);
-                out[i] = (r.total(t) - r.total(1 - t)) as f32;
+                out[i] = critic.objective.round_value(st.state.scores, r, team_for_seat(me));
             }
             Some(q) => {
                 let view = st.state.view(q.seat);

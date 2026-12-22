@@ -37,6 +37,9 @@ critic's value, from the all-hands critic) with an entropy bonus of 0.04
 falling to 0.01 over 200 chunks. It also turns off the h2 mixing and
 imitation (their flags turn them back on). Evaluation plays the top move.
 
+--lr START END lowers the learning rate linearly over --lr-chunks;
+--eval-vs BOT adds fixed opponents to the evaluation.
+
 Stop it any time; re-running the same command resumes after the last
 finished chunk. Logs: log.txt, log.jsonl.
 """
@@ -59,7 +62,7 @@ import numpy as np
 import torch
 
 from common import Buffer, chunk_prefixes, device_of
-from models import export, load_checkpoint, n_params, save_checkpoint
+from models import export, load_checkpoint, n_params, objective_of, save_checkpoint, write_atomic
 from train import DEFAULTS, critic_values, lambda_returns, load_or_build, train
 
 
@@ -74,11 +77,17 @@ def main():
     ap.add_argument("--critic-frac", type=float, default=0.5, help="the critic trains on this share of the new records")
     ap.add_argument("--lam", type=float, default=0.93,
                     help="value targets: lambda-return per decision, bootstrapped from the last critic (1: final margin)")
+    ap.add_argument("--objective", choices=["margin", "winprob"], default="margin",
+                    help="what the values are: the round margin, or the change in the chance of winning the game "
+                         "(winprob.py; in thousandths of a game). Changing it in a run "
+                         "retrains only the critic for one chunk, on the new outcomes, before the player follows")
     ap.add_argument("--aux", type=float, default=1.0, help="weight of the player's side tasks")
     ap.add_argument("--max-steps", type=int, default=4000)
     ap.add_argument("--batch", type=int, default=512)
     ap.add_argument("--sampler-batch", type=int, default=128)
-    ap.add_argument("--lr", type=float, default=2e-4)
+    ap.add_argument("--lr", type=float, nargs="+", default=[2e-4], metavar="LR",
+                    help="learning rate: START [END], falling linearly over --lr-chunks")
+    ap.add_argument("--lr-chunks", type=int, default=1000)
     ap.add_argument("--sampler-every", type=int, default=1, help="train the sampler every N chunks")
     ap.add_argument("--no-teacher", action="store_true", help="train the player directly, no 1024-wide teacher")
     ap.add_argument("--pg", action="store_true",
@@ -110,6 +119,13 @@ def main():
     ap.add_argument("--eval-every", type=int, default=5)
     ap.add_argument("--eval-rounds", type=int, default=2000)
     ap.add_argument("--eval-search-rounds", type=int, default=200)
+    ap.add_argument("--eval-vs", nargs="+", default=[], metavar="BOT",
+                    help="also play the player against these bots (--eval-rounds deals each)")
+    ap.add_argument("--eval-games", type=int, default=0,
+                    help="also play full games to 1000 (duplicate pairs) against h2 and each --eval-vs bot, "
+                         "logging the game win rate: what --objective winprob optimises")
+    ap.add_argument("--seed-base", type=int, default=1000,
+                    help="chunk i's deals use seed SEED_BASE + i (a run started with --init-dir wants fresh deals)")
     ap.add_argument("--threads", type=int, default=0, help="self-play threads (default: all)")
     ap.add_argument("--tichu", default=None, help="the tichu binary (default target/release/tichu)")
     ap.add_argument("--device")
@@ -179,7 +195,7 @@ def main():
         if len(pool) > a.pool_size:
             pool = random.Random(i).sample(pool, a.pool_size)
         args = [tichu, "dselfplay", "--actor", actor, "--rounds", str(a.chunk_rounds), "--out", out + ".part",
-                "--explore", f"{explore:.4f}", "--call-explore", str(a.call_explore), "--seed", str(1000 + i),
+                "--explore", f"{explore:.4f}", "--call-explore", str(a.call_explore), "--seed", str(a.seed_base + i),
                 "--force-grand", str(a.force_grand), "--force-small", str(a.force_small),
                 "--h2-partner", str(a.h2_partner), "--h2-opponents", str(a.h2_opponents),
                 "--rule-pass", f"{rule_pass:.4f}", "--rule-partner-card", str(a.rule_partner_card)]
@@ -207,6 +223,13 @@ def main():
         log(f"already ran {done} chunks")
         return
 
+    # Chunks past the last finished one may be cut short (a crash or power
+    # loss mid-write): play them again.
+    for p in glob.glob(os.path.join(d, "chunks", "c*")):
+        m = re.match(r"c(\d+)\.", os.path.basename(p))
+        if m and int(m.group(1)) >= done:
+            os.remove(p)
+
     running = None
     i = done
     if not os.path.exists(chunk_path(i) + ".rec"):
@@ -222,28 +245,43 @@ def main():
         prefixes = [p for p in chunk_prefixes(os.path.join(d, "chunks")) if int(re.search(r"c(\d+)$", p).group(1)) <= i]
         prefixes = prefixes[-a.window:]
         buf = Buffer.load(prefixes)
+        buf.set_objective(a.objective)
         new = len(Buffer.load(prefixes[-1:]))
         steps = min(a.max_steps, max(10, math.ceil(a.replay * new / a.batch)))
         c_steps = min(a.max_steps, max(10, math.ceil(a.critic_frac * a.replay * new / a.batch)))
         log(f"chunk {i}: training on {len(buf)} records ({len(prefixes)} chunks), {steps} steps per model, "
             f"{c_steps} for the critic")
-        result = dict(chunk=i, records=len(buf))
+        result = dict(chunk=i, records=len(buf), objective=a.objective)
+        # A critic that learned the other objective: its values are in other
+        # units, so this chunk retrains it on the real outcomes alone, on
+        # every record, and leaves the player as it is.
+        switching = False
         if os.path.exists(ck("critic")):
             # Values, bootstrapped targets and advantages from the critic as it was before this chunk.
             old = load_checkpoint(ck("critic"), dev)[0]
-            buf.value = critic_values(old, buf, dev)
+            if objective_of(old) != a.objective:
+                switching = True
+                log(f"  the critic learned {objective_of(old)}: retraining it on {a.objective} only, this chunk")
+                c_steps = steps
+            else:
+                buf.value = critic_values(old, buf, dev)
+                if a.lam < 1:
+                    buf.target = lambda_returns(buf.value, buf.recs, a.lam, buf.final)
+                    log(f"  lambda-returns (lam {a.lam}): mean |target - outcome| "
+                        f"{np.abs(buf.target - buf.final).mean():.1f}")
             del old
-            if a.lam < 1:
-                buf.target = lambda_returns(buf.value, buf.recs, a.lam)
-                m = buf.recs["margin"].astype(np.float32)
-                log(f"  lambda-returns (lam {a.lam}): mean |target - margin| {np.abs(buf.target - m).mean():.1f} points")
+        result["switching"] = switching
         e0, e1 = a.entropy[0], a.entropy[-1]
         ent = e0 + (e1 - e0) * min(1.0, i / max(1, a.entropy_chunks))
+        lr = a.lr[0] + (a.lr[-1] - a.lr[0]) * min(1.0, i / max(1, a.lr_chunks))
+        result["lr"] = lr
         pextra = dict(bc=a.bc, aux_w=a.aux, pg=a.pg, entropy=ent)
 
         def fit(what, kind_ckpt, extra=None, bs=a.batch, n=steps):
             model, opt = load_or_build(what, ck(kind_ckpt), dev, cfgs[what])
-            model, opt, rep = train(what, model, buf, n, bs, a.lr, opt, dev, log=log, extra=extra or {})
+            if what == "critic":
+                model.objective = a.objective
+            model, opt, rep = train(what, model, buf, n, bs, lr, opt, dev, log=log, extra=extra or {})
             save_checkpoint(model, opt, ck(kind_ckpt))
             result[what] = rep
             return model
@@ -251,13 +289,14 @@ def main():
         critic = fit("critic", "critic", n=c_steps).eval()
         export(critic, cur("critic"))
         teacher = None
-        if not a.no_teacher:
+        if not a.no_teacher and not switching:
             teacher = fit("teacher", "teacher", dict(pextra, critic=critic)).eval()
         extra = dict(pextra, critic=critic)
         if teacher is not None:
             extra["teacher"] = teacher
-        player = fit("player", "player", extra)
-        export(player, cur("player"))
+        if not switching:
+            player = fit("player", "player", extra)
+            export(player, cur("player"))
         if i % a.sampler_every == 0:
             n_s = min(a.max_steps, max(10, math.ceil(a.replay * new / a.batch)))
             sampler = fit("sampler", "sampler", bs=a.sampler_batch, n=n_s)
@@ -274,6 +313,7 @@ def main():
                 if os.path.exists(cur(k)):
                     shutil.copy(cur(k), os.path.join(snap, f"{k}.dnet"))
             for (x, y, n) in [(f"dnet:{snap}/player.dnet", "h2", a.eval_rounds),
+                              *[(f"dnet:{snap}/player.dnet", b, a.eval_rounds) for b in a.eval_vs],
                               (f"dsearch:{snap}", f"dnet:{snap}/player.dnet", a.eval_search_rounds)]:
                 if n <= 0:
                     continue
@@ -283,8 +323,17 @@ def main():
                 log(f"  eval {x} vs {y}: " + (f"{m.group(1)} ± {m.group(2)} over {n} deals" if m else out.stdout + out.stderr))
                 if m:
                     result.setdefault("eval", {})[f"{x.split(':')[0]} vs {y.split(':')[0]}"] = [float(m.group(1)), float(m.group(2)), n]
+            for b in ["h2", *a.eval_vs] if a.eval_games > 0 else []:
+                x = f"dnet:{snap}/player.dnet"
+                out = subprocess.run([tichu, "arena", x, b, "--games", str(a.eval_games), "--seed", "77"],
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace")
+                m = re.search(r"game win rate for .*: ([0-9.]+)% ± ([0-9.]+)", out.stdout)
+                log(f"  eval games {x} vs {b}: " + (f"wins {m.group(1)}% ± {m.group(2)} over {a.eval_games} game pairs"
+                                                    if m else out.stdout + out.stderr))
+                if m:
+                    result.setdefault("eval_games", {})[f"dnet vs {b.split(':')[0]}"] = [float(m.group(1)), float(m.group(2)), a.eval_games]
         jl(**result)
-        json.dump(dict(chunk=i), open(state_path, "w"))
+        write_atomic(state_path, lambda f: f.write(json.dumps(dict(chunk=i)).encode()))
         if not a.keep_chunks:
             all_p = chunk_prefixes(os.path.join(d, "chunks"))
             keep = set(prefixes)

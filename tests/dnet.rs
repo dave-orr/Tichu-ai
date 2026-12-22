@@ -61,6 +61,8 @@ fn check_records(rec: &[u8], opt: &[u8]) {
     for r in rec.chunks(REC_BYTES) {
         let n = u16_at(r, 8) as u32;
         let kind = r[14];
+        let total = |i: usize| i16::from_le_bytes(r[i..i + 2].try_into().unwrap());
+        assert_eq!(total(892) - total(894), total(12), "round totals don't give the margin");
         assert!(u16_at(r, 10) < n as u16);
         assert_eq!(u32_at(r, 4), next_opt);
         if kind <= 1 {
@@ -159,7 +161,7 @@ fn feature_sizes_are_pinned() {
     // train/dnet/common.py has the same numbers; change both together and
     // bump DFEATURE_VERSION.
     assert_eq!((STATE_DIM, MOVE_DIM, CRITIC_EXTRA, TOKEN_DIM, SAMPLER_TOKEN_DIM), (1664, 192, 576, 64, 2688));
-    assert_eq!((REC_BYTES, OPT_BYTES, MAX_QUESTIONS, Q_OUT, N_ANSWERS), (892, 24, 48, 20, 270));
+    assert_eq!((REC_BYTES, OPT_BYTES, MAX_QUESTIONS, Q_OUT, N_ANSWERS), (896, 24, 48, 20, 270));
     assert_eq!(DFEATURE_VERSION, 2);
 }
 
