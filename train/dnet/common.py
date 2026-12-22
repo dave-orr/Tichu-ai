@@ -24,7 +24,7 @@ N_QUESTIONS = 62
 N_ANSWERS = 168 + 6 * 17
 VALUE_BINS = 61
 AUX = 11
-REC_BYTES = 892
+REC_BYTES = 896
 OPT_BYTES = MOVE_DIM // 8
 
 # DKind indices (feat.rs DKind::index).
@@ -37,6 +37,7 @@ REC = np.dtype([
     ("dec", "<u2"), ("score_me", "<i2"), ("score_them", "<i2"),
     ("state", "u1", (STATE_DIM // 8,)), ("crit", "u1", (CRITIC_EXTRA // 8,)),
     ("tok", "u1", (SAMPLER_TOKEN_DIM // 8,)), ("qs", "u1", (MAX_Q * 5,)), ("logp", "<f4"),
+    ("total_me", "<i2"), ("total_them", "<i2"),
 ])
 assert REC.itemsize == REC_BYTES, REC.itemsize
 
@@ -68,13 +69,24 @@ class Buffer:
         self.recs = recs
         self.opts = opts
         self.target = recs["margin"].astype(np.float32)
+        # The round's real outcome from the mover's team (margin, or win
+        # equity: see set_objective); lambda-returns end at it.
+        self.final = self.target.copy()
         # The old critic's value of each record (points), for advantages.
         self.value = np.zeros(len(recs), dtype=np.float32)
+
+    def set_objective(self, objective):
+        """Learn the round margin ("margin") or the change in game win probability ("winprob", winprob.py)."""
+        from winprob import round_targets
+        self.final = round_targets(self.recs, objective)
+        self.target = self.final.copy()
 
     @staticmethod
     def load(prefixes):
         recs, opts, base = [], [], 0
         for p in prefixes:
+            if os.path.getsize(p + ".rec") % REC_BYTES:
+                raise SystemExit(f"{p}.rec: not {REC_BYTES}-byte records (written by an older tichu build?)")
             r = np.fromfile(p + ".rec", dtype=REC)
             o = np.fromfile(p + ".opt", dtype=np.uint8).reshape(-1, OPT_BYTES)
             r = r.copy()

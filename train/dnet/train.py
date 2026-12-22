@@ -41,7 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from common import (GRAND, MAX_Q, Q_OUT, SMALL, STATE_DIM, VALUE_BINS, Buffer, answer_embedding_index, bin_centres,
                     chunk_prefixes, device_of, gather_options, mover_seat, sampler_arrays, unpack, value_bin)
-from models import Critic, Player, Sampler, build, export, load_checkpoint, n_params, save_checkpoint
+from models import Critic, Player, Sampler, build, export, load_checkpoint, n_params, objective_of, save_checkpoint
 
 DEFAULTS = {
     "player": dict(width=512, blocks=8, move_hidden=256),
@@ -106,17 +106,18 @@ def critic_values(critic, buf, dev, bs=4096):
     return out
 
 
-def lambda_returns(values, recs, lam):
+def lambda_returns(values, recs, lam, final=None):
     """TD(lambda) targets over each round's decisions, all seats in turn.
 
     A round's records are contiguous and in decision order. Going backwards,
     G = margin at the round's last record, else
     G_t = sign * ((1 - lam) * V_{t+1} + lam * G_{t+1}), where sign is -1
     when the next mover is on the other team (values are from the mover's
-    view). lam = 1 gives the final margin everywhere.
+    view). lam = 1 gives the final margin everywhere. `final` replaces the
+    margin (win equity, `Buffer.set_objective`).
     """
     n = len(recs)
-    margin = recs["margin"].astype(np.float32)
+    margin = recs["margin"].astype(np.float32) if final is None else np.asarray(final, dtype=np.float32)
     seat = mover_seat(recs).astype(np.int64)
     rnd = recs["round"].astype(np.int64)
     dec = recs["dec"].astype(np.int64)
@@ -404,6 +405,8 @@ def main():
     ap.add_argument("--aux", type=float, default=1.0, help="weight of the player's side tasks")
     ap.add_argument("--pg", action="store_true", help="actor-critic: move scores are a policy (needs --critic)")
     ap.add_argument("--entropy", type=float, default=0.02, help="--pg: entropy bonus")
+    ap.add_argument("--objective", choices=["margin", "winprob"], default="margin",
+                    help="value targets: the round margin, or the change in game win probability (winprob.py)")
     ap.add_argument("--width", type=int)
     ap.add_argument("--blocks", type=int)
     ap.add_argument("--device")
@@ -413,6 +416,7 @@ def main():
     for d in a.data:
         prefixes += chunk_prefixes(d, a.last) if os.path.isdir(d) else [d]
     buf = Buffer.load(prefixes)
+    buf.set_objective(a.objective)
     print(f"{len(buf)} records from {len(prefixes)} chunk(s); device {dev}")
     cfg = dict(DEFAULTS[a.what])
     if a.width:
@@ -424,9 +428,13 @@ def main():
     extra = {}
     critic = load_checkpoint(a.critic, dev)[0].eval() if a.critic else None
     if critic is not None:
+        if objective_of(critic) != a.objective:
+            raise SystemExit(f"--critic learned {objective_of(critic)}, not {a.objective}: its values can't be used")
         buf.value = critic_values(critic, buf, dev)
         if a.lam < 1:
-            buf.target = lambda_returns(buf.value, buf.recs, a.lam)
+            buf.target = lambda_returns(buf.value, buf.recs, a.lam, buf.final)
+    if a.what == "critic":
+        model.objective = a.objective
     if a.what in ("player", "teacher"):
         extra["bc"] = a.bc
         extra["aux_w"] = a.aux

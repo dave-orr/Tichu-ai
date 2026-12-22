@@ -111,7 +111,7 @@ What the slide doesn't say is how the nets learn. Here:
     (up to 8 drawn per chunk; `--pool-prob`, `--snap-every`). Their
     decisions aren't recorded.
 
-  Each decision with a choice (by the net, or by h2) is one record (892
+  Each decision with a choice (by the net, or by h2) is one record (896
   bytes plus 24 per option) that feeds all four trainers.
 - **Value targets**: a lambda-return per decision (`--lam 0.93`), not the
   final margin. A round's records are walked backwards over all four
@@ -157,6 +157,39 @@ is random moves. With `--pg` the player is trained as a policy instead:
   flags are given; forced calls and the older-player pool stay.
 - The teacher is distilled by KL between the two policies.
 - Play and evaluation take the top move.
+
+### Win probability (`--objective winprob`)
+
+By default every value is the round's point margin, so a net plays each
+round as if it were the only one: the game scores are an input, but
+nothing it learns from depends on them. With `--objective winprob` the
+round's outcome is instead the change in the team's chance of winning the
+game to 1000, in thousandths of a game (`train/dnet/winprob.py`). The
+critic, the call head (value if calling minus not), the lambda-returns and
+the advantages all follow, and `dsearch:` scores a finished rollout the
+same way (`src/dnet/winprob.rs`; the critic's header says which it
+learned). At 0-0 a point of margin is worth about 0.57 units, so early
+rounds play much as before; at 900-900 a round won 100-0 is worth +500
+and one lost by any margin about -500, so near the end a safe Tichu, a
+risky one, or a play that gives up points but goes out first are weighed
+by what they do to the game, not to the round.
+
+The chance of winning comes from a table, `nets/winprob.bin` (P(win) for
+every pair of scores below 1000, by 5): value iteration over the round
+outcomes (both teams' totals) of 20,000 dnet2 self-play rounds from 0-0,
+assuming every later round is drawn from them. `python
+train/dnet/winprob.py show` prints it; `build --data CHUNKS` rebuilds it
+from a newer run's records, which also carry each team's round total
+(896-byte records).
+
+Turning it on in a running loop is safe: the first chunk on the new
+objective retrains only the critic, on every record, from the real
+outcomes (its old values are in points, so they can't be bootstrapped
+from), and the player learns from it from the next chunk. Self-play starts
+60% of its rounds from random scores, -200..995 for each team, so the
+nets see the end of the game often. Judge the result with full games
+(`tichu arena A B --games 1000`), since that is what it optimises; the
+per-deal margin can go down.
 
 ## Running it
 

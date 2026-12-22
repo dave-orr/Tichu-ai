@@ -22,7 +22,8 @@
 //!  32 state flags (208 bytes)  240 critic hands (72)  312 sampler tokens (336)
 //! 648 48 × (u8 question, u8 answer, 3 bytes answer mask)
 //! 888 f32 log-probability the actor gave the chosen option when it sampled
-//!     (--temperature > 0), else 0                       = 892 bytes
+//!     (--temperature > 0), else 0
+//! 892 i16 my team's round total   894 i16 their round total   = 896 bytes
 //! ```
 //!
 //! A round's records are contiguous, in decision order (seats of the old
@@ -46,7 +47,7 @@ use super::feat::*;
 use super::nn::Player;
 use super::step::{bot_answer, Stepper};
 
-pub const REC_BYTES: usize = 892;
+pub const REC_BYTES: usize = 896;
 pub const OPT_BYTES: usize = MOVE_DIM / 8;
 
 #[derive(Clone, Debug)]
@@ -65,7 +66,8 @@ pub struct Config {
     pub call_explore: f64,
     /// Games advanced in lockstep per thread.
     pub batch: usize,
-    /// Start rounds from random game scores (else 0-0).
+    /// Start 60% of rounds from random game scores, -200..995 for each team
+    /// (else 0-0).
     pub random_scores: bool,
     /// Net actor only. Share of rounds where one seat is h2 (its partner
     /// plays with an h2 partner).
@@ -165,7 +167,7 @@ fn holds_bomb(hand: &[Card]) -> bool {
 fn new_game(cfg: &Config, rng: &mut StdRng, round: u32) -> Game {
     let mut st = GameState::new(Settings::default());
     if cfg.random_scores && rng.gen::<f64>() < 0.6 {
-        st.scores = [0, 1].map(|_| (rng.gen_range(-40..180) * 5) as i32);
+        st.scores = [0, 1].map(|_| (rng.gen_range(-40..200) * 5) as i32);
     }
     st.start_round(shuffled_deck(rng));
     let mut roles = [Role::Net; 4];
@@ -291,6 +293,8 @@ fn finish(game: &mut Game) -> Vec<Pending> {
         let t = team_for_seat(p.seat);
         let margin = (res.total(t) - res.total(1 - t)).clamp(-32000, 32000) as i16;
         p.rec[12..14].copy_from_slice(&margin.to_le_bytes());
+        p.rec[892..894].copy_from_slice(&(res.total(t).clamp(-32000, 32000) as i16).to_le_bytes());
+        p.rec[894..896].copy_from_slice(&(res.total(1 - t).clamp(-32000, 32000) as i16).to_le_bytes());
         p.rec[15] = rel_of(p.seat, res.out_order[0], cw) as u8;
         p.rec[16] = match res.double_victory {
             None => 0,

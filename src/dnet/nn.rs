@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::feat::*;
+use super::winprob::Objective;
 
 pub struct Linear {
     pub inp: usize,
@@ -344,7 +345,9 @@ fn expected(logits: &[f32]) -> f32 {
 }
 
 /// The critic: sees one seat's view plus the other three hands, and
-/// predicts the round margin for that seat's team as 61 bins.
+/// predicts the round margin for that seat's team as 61 bins (or, with
+/// `objective` win equity, the change in its chance of winning the game,
+/// in the same bins).
 pub struct Critic {
     inp: Linear,
     blocks: Vec<Block>,
@@ -352,6 +355,9 @@ pub struct Critic {
     value: Linear,
     extra: Linear,
     width: usize,
+    /// What its values are in: round margin, or win equity
+    /// (`super::winprob`). From the header's `objective`.
+    pub objective: Objective,
 }
 
 impl Critic {
@@ -360,7 +366,8 @@ impl Critic {
         if s.kind() != "critic" {
             return Err(format!("{path}: a {} model, not a critic", s.kind()));
         }
-        let c = Critic::from_store(&mut s).map_err(|e| format!("{path}: {e}"))?;
+        let mut c = Critic::from_store(&mut s).map_err(|e| format!("{path}: {e}"))?;
+        c.objective = Objective::parse(s.header["objective"].as_str()).map_err(|e| format!("{path}: {e}"))?;
         let ch = &s.header["check"];
         let got = c.check(&flags_from(&ch["input"], STATE_DIM + CRITIC_EXTRA));
         for k in ["value", "extra8"] {
@@ -372,7 +379,7 @@ impl Critic {
 
     fn from_store(s: &mut Store) -> Result<Critic, String> {
         let inp = s.linear("inp")?;
-        let c = Critic { width: inp.out, inp, blocks: s.blocks("blocks")?, ln: s.ln("ln")?, value: s.linear("value")?, extra: s.linear("extra")? };
+        let c = Critic { width: inp.out, inp, blocks: s.blocks("blocks")?, ln: s.ln("ln")?, value: s.linear("value")?, extra: s.linear("extra")?, objective: Objective::Margin };
         if c.inp.inp != STATE_DIM + CRITIC_EXTRA {
             return Err("input size doesn't match this build".into());
         }
@@ -390,7 +397,7 @@ impl Critic {
         (self.value.forward(&t, rows), self.extra.forward(&t, rows))
     }
 
-    /// Expected margin (points) per row.
+    /// Expected value per row (points of margin, or win equity).
     pub fn values(&self, x: &[f32], rows: usize) -> Vec<f32> {
         let (v, _) = self.forward(x, rows);
         v.chunks(VALUE_BINS).map(expected).collect()

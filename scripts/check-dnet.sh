@@ -78,7 +78,17 @@ for p in sys.argv[1:3]:
     assert np.allclose(lambda_returns(m, r, 0.93), m), "a perfect critic's lambda-returns are the margin"
     g = lambda_returns(np.zeros_like(m), r, 0.5)
     assert np.abs(g).sum() < np.abs(m).sum()
-print("lambda-returns: records in round order, seats and signs consistent")
+from winprob import Table, round_targets
+t = Table()
+for p in sys.argv[1:3]:
+    r = Buffer.load([p]).recs
+    assert (r["total_me"].astype(int) - r["total_them"] == r["margin"]).all(), "round totals don't give the margin"
+    e = round_targets(r, "winprob", t)
+    # The other team's view of the same round is the opposite.
+    o = t.equity(r["score_them"], r["score_me"], r["total_them"], r["total_me"])
+    assert np.abs(e + o).max() < 0.1, np.abs(e + o).max()
+    assert np.allclose(lambda_returns(e, r, 0.93, e), e, atol=0.2), "a perfect critic's lambda-returns are the outcome"
+print("lambda-returns: records in round order, seats and signs consistent; win equity opposite for the two teams")
 PYEOF
   lp=(train/dnet/loop.py --dir "$dir/run" --small --chunk-rounds 12 --eval-every 3 --eval-rounds 4 --eval-search-rounds 1 --threads 2 --device cpu)
   "$PY" "${lp[@]}" --chunks 2 >/dev/null
@@ -88,6 +98,13 @@ PYEOF
   grep -q "chunk 2: self-play (dnet:" "$dir/run/log.txt"
   grep -q "eval dsearch:" "$dir/run/log.txt"
   test "$(wc -l < "$dir/run/log.jsonl")" -eq 3
+  # Switching the run to win probability: one chunk retrains the critic
+  # alone, then everything trains on it; the critic says so in its header.
+  "$PY" "${lp[@]}" --chunks 5 --objective winprob >/dev/null
+  grep -q "retraining it on winprob only" "$dir/run/log.txt"
+  tail -1 "$dir/run/log.jsonl" | grep -q '"objective": "winprob", "switching": false'
+  grep -aq '"objective": "winprob"' "$dir/run/current/critic.dnet"
+  $T arena "dsearch3/4/2:$dir/run/current" random --rounds 2 --threads 2 | grep -q "margin per deal"
   "$PY" train/dnet/loop.py --dir "$dir/pg" --pg --small --chunk-rounds 12 --chunks 2 --eval-every 2 --eval-rounds 4 \
     --eval-search-rounds 1 --threads 2 --device cpu >/dev/null
   grep -q "player: validation.*entropy" "$dir/pg/log.txt"

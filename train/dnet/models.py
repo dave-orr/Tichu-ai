@@ -177,6 +177,8 @@ def export(model, path, extra=None):
     tensors = [dict(name=k, shape=list(v.shape)) for k, v in sd.items()]
     header = dict(kind=kind_of(model), version=DFEATURE_VERSION, tensors=tensors, check=check_example(model),
                   **model.cfg, **(extra or {}))
+    if kind_of(model) == "critic":
+        header["objective"] = objective_of(model)
     hb = json.dumps(header).encode()
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
 
@@ -207,6 +209,8 @@ def write_atomic(path, write):
 def save_checkpoint(model, opt, path, step=0):
     ck = dict(kind=kind_of(model), cfg=model.cfg, model=model.state_dict(),
               opt=opt.state_dict() if opt else None, step=step)
+    if kind_of(model) == "critic":
+        ck["objective"] = objective_of(model)
     write_atomic(path, lambda f: torch.save(ck, f))
 
 
@@ -214,7 +218,14 @@ def load_checkpoint(path, device):
     ck = torch.load(path, map_location=device, weights_only=False)
     m = build(ck["kind"], ck["cfg"]).to(device)
     m.load_state_dict(ck["model"])
+    if ck["kind"] == "critic":
+        # What its values are in: the round margin (older checkpoints) or win equity.
+        m.objective = ck.get("objective", "margin")
     return m, ck
+
+
+def objective_of(critic):
+    return getattr(critic, "objective", "margin")
 
 
 def n_params(m):

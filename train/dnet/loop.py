@@ -62,7 +62,7 @@ import numpy as np
 import torch
 
 from common import Buffer, chunk_prefixes, device_of
-from models import export, load_checkpoint, n_params, save_checkpoint, write_atomic
+from models import export, load_checkpoint, n_params, objective_of, save_checkpoint, write_atomic
 from train import DEFAULTS, critic_values, lambda_returns, load_or_build, train
 
 
@@ -77,6 +77,10 @@ def main():
     ap.add_argument("--critic-frac", type=float, default=0.5, help="the critic trains on this share of the new records")
     ap.add_argument("--lam", type=float, default=0.93,
                     help="value targets: lambda-return per decision, bootstrapped from the last critic (1: final margin)")
+    ap.add_argument("--objective", choices=["margin", "winprob"], default="margin",
+                    help="what the values are: the round margin, or the change in the chance of winning the game "
+                         "(winprob.py; in thousandths of a game). Changing it in a run "
+                         "retrains only the critic for one chunk, on the new outcomes, before the player follows")
     ap.add_argument("--aux", type=float, default=1.0, help="weight of the player's side tasks")
     ap.add_argument("--max-steps", type=int, default=4000)
     ap.add_argument("--batch", type=int, default=512)
@@ -238,21 +242,32 @@ def main():
         prefixes = [p for p in chunk_prefixes(os.path.join(d, "chunks")) if int(re.search(r"c(\d+)$", p).group(1)) <= i]
         prefixes = prefixes[-a.window:]
         buf = Buffer.load(prefixes)
+        buf.set_objective(a.objective)
         new = len(Buffer.load(prefixes[-1:]))
         steps = min(a.max_steps, max(10, math.ceil(a.replay * new / a.batch)))
         c_steps = min(a.max_steps, max(10, math.ceil(a.critic_frac * a.replay * new / a.batch)))
         log(f"chunk {i}: training on {len(buf)} records ({len(prefixes)} chunks), {steps} steps per model, "
             f"{c_steps} for the critic")
-        result = dict(chunk=i, records=len(buf))
+        result = dict(chunk=i, records=len(buf), objective=a.objective)
+        # A critic that learned the other objective: its values are in other
+        # units, so this chunk retrains it on the real outcomes alone, on
+        # every record, and leaves the player as it is.
+        switching = False
         if os.path.exists(ck("critic")):
             # Values, bootstrapped targets and advantages from the critic as it was before this chunk.
             old = load_checkpoint(ck("critic"), dev)[0]
-            buf.value = critic_values(old, buf, dev)
+            if objective_of(old) != a.objective:
+                switching = True
+                log(f"  the critic learned {objective_of(old)}: retraining it on {a.objective} only, this chunk")
+                c_steps = steps
+            else:
+                buf.value = critic_values(old, buf, dev)
+                if a.lam < 1:
+                    buf.target = lambda_returns(buf.value, buf.recs, a.lam, buf.final)
+                    log(f"  lambda-returns (lam {a.lam}): mean |target - outcome| "
+                        f"{np.abs(buf.target - buf.final).mean():.1f}")
             del old
-            if a.lam < 1:
-                buf.target = lambda_returns(buf.value, buf.recs, a.lam)
-                m = buf.recs["margin"].astype(np.float32)
-                log(f"  lambda-returns (lam {a.lam}): mean |target - margin| {np.abs(buf.target - m).mean():.1f} points")
+        result["switching"] = switching
         e0, e1 = a.entropy[0], a.entropy[-1]
         ent = e0 + (e1 - e0) * min(1.0, i / max(1, a.entropy_chunks))
         lr = a.lr[0] + (a.lr[-1] - a.lr[0]) * min(1.0, i / max(1, a.lr_chunks))
@@ -261,6 +276,8 @@ def main():
 
         def fit(what, kind_ckpt, extra=None, bs=a.batch, n=steps):
             model, opt = load_or_build(what, ck(kind_ckpt), dev, cfgs[what])
+            if what == "critic":
+                model.objective = a.objective
             model, opt, rep = train(what, model, buf, n, bs, lr, opt, dev, log=log, extra=extra or {})
             save_checkpoint(model, opt, ck(kind_ckpt))
             result[what] = rep
@@ -269,13 +286,14 @@ def main():
         critic = fit("critic", "critic", n=c_steps).eval()
         export(critic, cur("critic"))
         teacher = None
-        if not a.no_teacher:
+        if not a.no_teacher and not switching:
             teacher = fit("teacher", "teacher", dict(pextra, critic=critic)).eval()
         extra = dict(pextra, critic=critic)
         if teacher is not None:
             extra["teacher"] = teacher
-        player = fit("player", "player", extra)
-        export(player, cur("player"))
+        if not switching:
+            player = fit("player", "player", extra)
+            export(player, cur("player"))
         if i % a.sampler_every == 0:
             n_s = min(a.max_steps, max(10, math.ceil(a.replay * new / a.batch)))
             sampler = fit("sampler", "sampler", bs=a.sampler_batch, n=n_s)
