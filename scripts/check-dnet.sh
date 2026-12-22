@@ -100,7 +100,8 @@ PYEOF
   test "$(wc -l < "$dir/run/log.jsonl")" -eq 3
   # Switching the run to win probability: one chunk retrains the critic
   # alone, then everything trains on it; the critic says so in its header.
-  "$PY" "${lp[@]}" --chunks 5 --objective winprob >/dev/null
+  "$PY" "${lp[@]}" --chunks 6 --objective winprob --eval-games 2 >/dev/null
+  grep -q "eval games dnet:.* vs h2: wins" "$dir/run/log.txt"
   grep -q "retraining it on winprob only" "$dir/run/log.txt"
   tail -1 "$dir/run/log.jsonl" | grep -q '"objective": "winprob", "switching": false'
   grep -aq '"objective": "winprob"' "$dir/run/current/critic.dnet"

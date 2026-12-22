@@ -229,6 +229,13 @@ it, and tries again 90 s after a crash. The scheduled task `tichu-dnet3`
 starts it at logon. To keep a run from coming back after a reboot,
 disable its task as well as stopping it.
 
+**dnet4** (`runs/dnet4/run.cmd`, not started yet) carries dnet3 on with
+`--objective winprob`: dnet3's checkpoints and pool as they are when it
+first runs, the learning rate from 1.5e-4 down to 5e-5 and the entropy
+from 0.01 to 0.005 over 2000 chunks, and every 25 chunks 500 full-game
+pairs against h2 and dnet2 (`--eval-games`) besides the usual 2000 deals.
+dnet3 and dnet4 share one GPU, so running both at once halves each.
+
 **Leak test:** `swapping_hidden_cards_changes_nothing_the_mover_sees` in
 `tests/dnet.rs` shuffles the hidden cards among the other hands at many
 points of real rounds and checks that the view, the features, the

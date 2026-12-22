@@ -121,6 +121,9 @@ def main():
     ap.add_argument("--eval-search-rounds", type=int, default=200)
     ap.add_argument("--eval-vs", nargs="+", default=[], metavar="BOT",
                     help="also play the player against these bots (--eval-rounds deals each)")
+    ap.add_argument("--eval-games", type=int, default=0,
+                    help="also play full games to 1000 (duplicate pairs) against h2 and each --eval-vs bot, "
+                         "logging the game win rate: what --objective winprob optimises")
     ap.add_argument("--seed-base", type=int, default=1000,
                     help="chunk i's deals use seed SEED_BASE + i (a run started with --init-dir wants fresh deals)")
     ap.add_argument("--threads", type=int, default=0, help="self-play threads (default: all)")
@@ -320,6 +323,15 @@ def main():
                 log(f"  eval {x} vs {y}: " + (f"{m.group(1)} ± {m.group(2)} over {n} deals" if m else out.stdout + out.stderr))
                 if m:
                     result.setdefault("eval", {})[f"{x.split(':')[0]} vs {y.split(':')[0]}"] = [float(m.group(1)), float(m.group(2)), n]
+            for b in ["h2", *a.eval_vs] if a.eval_games > 0 else []:
+                x = f"dnet:{snap}/player.dnet"
+                out = subprocess.run([tichu, "arena", x, b, "--games", str(a.eval_games), "--seed", "77"],
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace")
+                m = re.search(r"game win rate for .*: ([0-9.]+)% ± ([0-9.]+)", out.stdout)
+                log(f"  eval games {x} vs {b}: " + (f"wins {m.group(1)}% ± {m.group(2)} over {a.eval_games} game pairs"
+                                                    if m else out.stdout + out.stderr))
+                if m:
+                    result.setdefault("eval_games", {})[f"dnet vs {b.split(':')[0]}"] = [float(m.group(1)), float(m.group(2)), a.eval_games]
         jl(**result)
         write_atomic(state_path, lambda f: f.write(json.dumps(dict(chunk=i)).encode()))
         if not a.keep_chunks:
