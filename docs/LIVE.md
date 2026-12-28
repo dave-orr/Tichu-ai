@@ -71,7 +71,9 @@ Once (on the host):
    under pm2 as `tichu-bot` (`scripts/live.config.js`, which reads
    `BOT_TOKEN` and `PORT` from `../tichu/server/.env`, so the secret lives in
    one place; `BOT_SPEC=...` on the deploy, or `BOT` in the config, picks
-   another bot).
+   another bot). It plays at most 60 seats at once (`--max-seats`; set
+   `MAX_SEATS` on the deploy to change it); past that, open seats wait until
+   one of its games ends.
 
 Logs: `pm2 logs tichu-bot`. Each seat logs when it joins and finishes, and
 anything odd: a move the server refused, or the shadow out of step with the

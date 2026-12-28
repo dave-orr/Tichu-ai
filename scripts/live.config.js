@@ -12,6 +12,9 @@ const repo = path.join(__dirname, '..');
 // The bot spec (default: `best`, the dnet2 net; see
 // src/bots/mod.rs). Model paths are relative to the repo (pm2's cwd below).
 const BOT = process.env.BOT || 'best';
+// Most seats played at once (the CLI's own default is 8). Override with
+// MAX_SEATS on the deploy.
+const MAX_SEATS = process.env.MAX_SEATS || '60';
 
 function readEnv(file) {
   const out = {};
@@ -36,7 +39,7 @@ module.exports = {
       name: 'tichu-bot',
       script: path.join(repo, 'target/release/tichu'),
       interpreter: 'none',
-      args: ['live', '--bot', BOT, '--server', `http://localhost:${port}`],
+      args: ['live', '--bot', BOT, '--server', `http://localhost:${port}`, '--max-seats', MAX_SEATS],
       cwd: repo,
       env: { BOT_TOKEN: serverEnv.BOT_TOKEN },
       exp_backoff_restart_delay: 2000,
