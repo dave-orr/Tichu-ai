@@ -131,6 +131,38 @@ looks for the checkout next to its own (where `scripts/deploy.sh` builds it)
 and runs the binary from it, so `best`'s model files are found the same way
 as for `tichu live`; nothing else to set up.
 
+## Game analysis
+
+The server's game analysis (dave-orr/tichu) lists the spots in a finished
+game where a player's choice and the AI's differ the most, and by how much.
+For that it runs, once per hand of the game, for the player's seat:
+
+```sh
+tichu evaluate --seat 2 --deals 64 --threads 2 < round-log.json
+```
+
+It rebuilds the hand as `analyze` does and asks the player net (`best`'s,
+or `--net PATH`) at each of the seat's decisions: the pass, every on-turn
+play or pass with a choice, the wish and the Dragon gift. Where the net
+picks something else than the player (suits aside), both choices are played
+out on the same `--deals` guessed deals (the hidden hands drawn from the
+decider's view), then the rest of the hand with the net in every seat. The
+deltas are the net's choice minus the player's, for the decider's team,
+mean over the deals, each with its standard error: `margin` (round points),
+`hand` (change in the chance of winning the game, in thousandths, as if the
+hand began at 0-0) and `game` (the same from the real score):
+
+```json
+{"net":"nets/dnet2-c999.dnet","seat":2,"deals":64,
+ "decisions":[{"kind":"pass","pass":{"seat":2,"left":…,"partner":…,"right":…},"same":false,
+               "delta":{"margin":14.2,"marginSe":9.8,"hand":8.1,"handSe":5.6,"game":12.0,"gameSe":8.3}},
+              {"kind":"play","action":7,"suggestion":{"type":"pass"},"same":true}]}
+```
+
+Positive deltas: the net's choice looks better; negative: the player's.
+About 1 to 2 s per hand at 32 deals on 2 threads (rollouts batched through
+the net). Code and details: `src/evaluate.rs`.
+
 ## Known limits
 
 - A bot joins only while the room is waiting, so it can't take over a

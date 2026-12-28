@@ -103,6 +103,12 @@ usage:
                                           at each decision: passes, plays, the wish, the Dragon
                                           gift (dave-orr/tichu's hand review; src/analyze.rs)
       --threads T     worker threads (default 2)
+  tichu evaluate --seat S [--deals N] [--threads T] [--net PATH]
+                                          read one server round log on stdin and grade seat S's
+                                          decisions: where the net would have chosen differently,
+                                          both choices played out on N guessed deals (default 32),
+                                          and the gap in points and in win chance (dave-orr/tichu's
+                                          game analysis; src/evaluate.rs)
   tichu trace [--rounds N] [--seed S] [--bot NAME]
                                           JSONL round traces for tools/ts-diff";
 
@@ -186,6 +192,38 @@ fn main() {
                 exit(1)
             });
             match tichu_engine::analyze::analyze(&log, &bot, args.num("threads").unwrap_or(2)) {
+                Ok(a) => println!("{}", serde_json::to_string(&a).unwrap()),
+                Err(e) => {
+                    eprintln!("{e}");
+                    exit(1);
+                }
+            }
+        }
+        "evaluate" => {
+            let mut cfg = tichu_engine::evaluate::EvalConfig::default();
+            if let Some(n) = args.num("deals") {
+                cfg.deals = n;
+            }
+            if let Some(t) = args.num("threads") {
+                cfg.threads = t;
+            }
+            if let Some((_, Some(p))) = args.flags.iter().find(|(k, _)| k == "net") {
+                cfg.net = p.clone();
+            }
+            let Some(seat) = args.num::<usize>("seat") else {
+                eprintln!("evaluate needs --seat 0..3");
+                exit(2);
+            };
+            let mut text = String::new();
+            if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
+                eprintln!("stdin: {e}");
+                exit(1);
+            }
+            let log: tichu_engine::humanlog::RoundLog = serde_json::from_str(&text).unwrap_or_else(|e| {
+                eprintln!("bad round log: {e}");
+                exit(1)
+            });
+            match tichu_engine::evaluate::evaluate(&log, seat, &cfg) {
                 Ok(a) => println!("{}", serde_json::to_string(&a).unwrap()),
                 Err(e) => {
                     eprintln!("{e}");
