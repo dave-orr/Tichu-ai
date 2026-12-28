@@ -25,6 +25,7 @@ pub mod deck;
 pub mod dnet;
 pub mod endgame;
 pub mod engine;
+pub mod evaluate;
 pub mod features;
 pub mod hand;
 pub mod humanlog;
