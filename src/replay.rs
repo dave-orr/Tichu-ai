@@ -158,15 +158,43 @@ fn table_entry(seat: Seat, kind: &str, cards: &[Card], text: &str) -> Value {
     json!({ "seat": seat, "kind": kind, "cards": ids(cards), "text": text })
 }
 
+/// Judges a position for the viewer: the state after a step and the
+/// scores at the start of the round. Its answer goes in the step's `eval`
+/// (`tichu replay --critic`, `dnet::judge::annotate`).
+pub type Eval<'a> = &'a dyn Fn(&GameState, [i32; 2]) -> Value;
+
+/// Options for `build_with`.
+#[derive(Clone, Copy, Default)]
+pub struct BuildOpts<'a> {
+    /// Judge every step.
+    pub eval: Option<Eval<'a>>,
+    /// The game scores at the start of the round, instead of the log's
+    /// `scores` (0-0 if it has none).
+    pub scores: Option<[i32; 2]>,
+}
+
 /// Replays a game log through the engine and returns the viewer's replay:
 /// `{title, players, deal, dealt, steps, result}`.
 pub fn build(game: &Value, label: &str) -> Result<Value, String> {
+    build_with(game, label, BuildOpts::default())
+}
+
+/// `build`, with options.
+pub fn build_with(game: &Value, label: &str, opts: BuildOpts) -> Result<Value, String> {
+    let eval = opts.eval;
     let players: Vec<String> = serde_json::from_value(game["players"].clone()).map_err(|e| e.to_string())?;
     let deck: Vec<Card> = serde_json::from_value(game["deck"].clone()).map_err(|e| e.to_string())?;
     let events = game["events"].as_array().ok_or("no events")?;
     let clockwise = game["settings"]["clockwise"].as_bool().unwrap_or(false);
     let mut st = GameState::new(Settings { clockwise, ..Settings::default() });
+    let start: [i32; 2] = opts.scores.unwrap_or_else(|| serde_json::from_value(game["scores"].clone()).unwrap_or([0, 0]));
+    st.scores = start;
     st.start_round(deck.clone());
+    let judge = |s: &mut Value, st: &GameState| {
+        if let Some(e) = eval {
+            s["eval"] = e(st, start);
+        }
+    };
     let name = |s: Seat| format!("S{s}");
 
     let mut steps: Vec<Value> = Vec::new();
@@ -196,6 +224,7 @@ pub fn build(game: &Value, label: &str) -> Result<Value, String> {
         s["table"] = json!([]);
         s["firstEight"] = json!((0..4).map(|p| ids(&deck[p * 14..p * 14 + 8])).collect::<Vec<_>>());
         s["hands"] = json!((0..4).map(|p| ids(&deck[p * 14..p * 14 + 14])).collect::<Vec<_>>());
+        judge(&mut s, &st);
         s
     });
 
@@ -335,6 +364,7 @@ pub fn build(game: &Value, label: &str) -> Result<Value, String> {
             _ => Value::Null,
         };
         step["thoughts"] = json!(std::mem::take(&mut thoughts));
+        judge(&mut step, &st);
         steps.push(step);
     }
 
@@ -351,6 +381,7 @@ pub fn build(game: &Value, label: &str) -> Result<Value, String> {
         r.total(1)
     ));
     last["thoughts"] = json!(thoughts);
+    judge(&mut last, &st);
     steps.push(last);
 
     let title = if label.is_empty() { format!("Deal {}", game["deal"]) } else { label.to_string() };
@@ -360,6 +391,7 @@ pub fn build(game: &Value, label: &str) -> Result<Value, String> {
         "deal": game["deal"],
         "swapped": game["swapped"],
         "clockwise": clockwise,
+        "scores": start,
         "result": r,
         "totals": [r.total(0), r.total(1)],
         "steps": steps,
@@ -431,6 +463,11 @@ pub fn html(replays: &[Value]) -> String {
 /// Every replay in a log file's text: one JSON document, or JSONL with one
 /// per line. Ok(empty) if the file holds no game logs.
 pub fn build_from_text(text: &str) -> Result<Vec<Value>, String> {
+    build_from_text_with(text, BuildOpts::default())
+}
+
+/// `build_from_text`, with options.
+pub fn build_from_text_with(text: &str, opts: BuildOpts) -> Result<Vec<Value>, String> {
     let docs: Vec<Value> = match serde_json::from_str(text) {
         Ok(v) => vec![v],
         Err(e) => {
@@ -443,12 +480,17 @@ pub fn build_from_text(text: &str) -> Result<Vec<Value>, String> {
     };
     let mut out = Vec::new();
     for d in &docs {
-        out.extend(build_all(d)?);
+        out.extend(build_all_with(d, opts)?);
     }
     Ok(out)
 }
 
 /// Every replay in a log file's JSON (one per game log found).
 pub fn build_all(v: &Value) -> Result<Vec<Value>, String> {
-    games_in(v).into_iter().map(|(label, g)| build(g, &label)).collect()
+    build_all_with(v, BuildOpts::default())
+}
+
+/// `build_all`, with options.
+pub fn build_all_with(v: &Value, opts: BuildOpts) -> Result<Vec<Value>, String> {
+    games_in(v).into_iter().map(|(label, g)| build_with(g, &label, opts)).collect()
 }
