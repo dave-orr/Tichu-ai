@@ -211,6 +211,25 @@ details pre { white-space: pre-wrap; font-size: 0.78rem; color: var(--ink-soft);
 .log li .t { min-width: 0; overflow-wrap: anywhere; }
 .log li.thinks .t::after { content: " · reasoning"; color: var(--claude); font-size: 0.75rem; font-weight: 800; }
 .log li.trick { color: var(--ochre-soft); }
+/* ---- Win chance (tichu replay --critic) ---- */
+.odds { margin-top: 10px; padding: 10px 14px 8px; border-radius: 12px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--felt-edge); }
+.odds-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.odds-head .k { font-size: 0.72rem; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-mute); }
+.odds-now { font-family: var(--font-display); font-weight: 700; font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+.odds-delta { font-size: 0.85rem; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--ink-soft); }
+.odds-note { margin-left: auto; font-size: 0.75rem; color: var(--ink-mute); }
+.odds-chart { position: relative; margin: 4px 0 0 36px; }
+.odds-chart .ax { position: absolute; left: -36px; width: 30px; text-align: right; transform: translateY(-50%); font-size: 10px; color: var(--ink-mute); font-variant-numeric: tabular-nums; }
+.odds-chart svg { display: block; width: 100%; height: 96px; cursor: pointer; touch-action: pan-y; }
+.odds-chart .grid { stroke: rgba(255,248,236,0.12); stroke-width: 1; }
+.odds-chart .mid-line { stroke: rgba(255,248,236,0.3); stroke-width: 1; stroke-dasharray: 3 4; }
+.odds-chart .line { fill: none; stroke: var(--ochre); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.odds-chart .area { fill: rgba(232,170,56,0.10); }
+.odds-chart .cursor { stroke: var(--ink); stroke-width: 1; opacity: 0.6; }
+.odds-chart .dot { fill: var(--ochre); stroke: var(--panel); stroke-width: 2; }
+.odds-chart .hover { stroke: var(--ink-soft); stroke-width: 1; stroke-dasharray: 2 3; }
+.odds-tip { position: absolute; top: -6px; transform: translate(-50%, -100%); pointer-events: none; background: var(--felt-deep); border: 1px solid var(--felt-edge); border-radius: 8px; padding: 4px 8px; font-size: 0.8rem; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+.odds-tip b { font-variant-numeric: tabular-nums; }
 .notice { flex-basis: 100%; font-size: 0.88rem; padding: 6px 10px; border-radius: 8px; background: rgba(232,170,56,0.14); color: var(--ochre-soft); }
 .notice.err { background: rgba(224,86,63,0.16); color: #F3A493; }
 .empty-state { padding: 40px 16px; text-align: center; color: var(--ink-soft); }
@@ -249,6 +268,15 @@ details pre { white-space: pre-wrap; font-size: 0.78rem; color: var(--ink-soft);
       </label>
     </div>
     <div class="narration" id="narration"></div>
+    <section class="odds" id="odds" hidden aria-label="Win chance">
+      <div class="odds-head">
+        <span class="k" id="oddsLabel"></span>
+        <span class="odds-now" id="oddsNow"></span>
+        <span class="odds-delta" id="oddsDelta"></span>
+        <span class="odds-note" id="oddsNote"></span>
+      </div>
+      <div class="odds-chart" id="oddsChart"></div>
+    </section>
     <div class="keys"><kbd>←</kbd> <kbd>→</kbd> step · <kbd>↑</kbd> <kbd>↓</kbd> trick · <kbd>space</kbd> play/pause ·
       <label><input type="checkbox" id="pauseThink"> pause at each model decision</label></div>
   </main>
@@ -323,6 +351,7 @@ details pre { white-space: pre-wrap; font-size: 0.78rem; color: var(--ink-soft);
       (r.double_victory !== null && r.double_victory !== undefined ? ' · 1-2 finish' : '');
     $('log').innerHTML = game.steps.map((s, n) =>
       `<li data-n="${n}" class="${s.thoughts && s.thoughts.some(t => !t.fallback) ? 'thinks' : ''} ${s.kind === 'resolve' || s.kind === 'giveDragon' ? 'trick' : ''}"><span class="n">${n}</span><span class="t">${esc(s.text)}</span></li>`).join('');
+    buildOdds();
     render();
   }
   const fmt = n => (n > 0 ? '+' : '') + n;
@@ -364,6 +393,7 @@ details pre { white-space: pre-wrap; font-size: 0.78rem; color: var(--ink-soft);
     $('scrub').value = idx;
     $('counter').textContent = `step ${idx} / ${game.steps.length - 1}`;
     renderThoughts(s);
+    renderOdds();
     const logEl = $('log');
     logEl.querySelectorAll('li.cur').forEach(li => li.classList.remove('cur'));
     const cur = logEl.querySelector(`li[data-n="${idx}"]`);
@@ -447,6 +477,83 @@ details pre { white-space: pre-wrap; font-size: 0.78rem; color: var(--ink-soft);
         ${t.chose && t.chose.length ? `<div class="chose">Chose: ${t.chose.map(esc).join(' · ')}</div>` : ''}
         <div class="reply">${md(t.reply || '')}</div>${menu}${prompt}</div>`;
     }).join('');
+  }
+
+  // ---- Win chance: each step's `eval` from a dnet critic (`tichu replay
+  // --critic`): S0/S2's chance of winning the game (`winp`), or for a
+  // margin critic its expected round margin (`margin`).
+  const W = 600, H = 96, PADL = 4, PADR = 6, PADT = 6, PADB = 6;
+  let odds = null;
+  function oddsOf(s) {
+    const e = s.eval;
+    if (!e) return null;
+    if (typeof e.winp === 'number') return e.winp * 100;
+    if (typeof e.margin === 'number') return e.margin;
+    return null;
+  }
+  const pct = v => `${Math.round(v)}%`;
+  function buildOdds() {
+    const vals = game.steps.map(oddsOf);
+    const box = $('odds');
+    if (vals.some(v => v === null)) { odds = null; box.hidden = true; return; }
+    const winp = typeof game.steps[0].eval.winp === 'number';
+    let lo = 0, hi = 100;
+    if (!winp) { const m = Math.max(50, ...vals.map(Math.abs)); lo = -m; hi = m; }
+    const x = n => PADL + (W - PADL - PADR) * (game.steps.length > 1 ? n / (game.steps.length - 1) : 0);
+    const y = v => PADT + (H - PADT - PADB) * (1 - (v - lo) / (hi - lo));
+    const mid = winp ? 50 : 0;
+    const ticks = winp ? [0, 50, 100] : [lo, 0, hi];
+    const fmtTick = v => winp ? pct(v) : fmt(Math.round(v));
+    const pts = vals.map((v, n) => `${x(n).toFixed(1)},${y(v).toFixed(1)}`);
+    const svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${winp ? 'Win chance' : 'Expected margin'} for S0/S2 at each step">
+      ${ticks.map(t => `<line class="${t === mid ? 'mid-line' : 'grid'}" x1="${PADL}" x2="${W - PADR}" y1="${y(t)}" y2="${y(t)}" vector-effect="non-scaling-stroke"/>`).join('')}
+      <path class="area" d="M${x(0)},${y(mid)} L${pts.join(' L')} L${x(vals.length - 1)},${y(mid)} Z"/>
+      <polyline class="line" points="${pts.join(' ')}" vector-effect="non-scaling-stroke"/>
+      <line class="hover" id="oddsHover" y1="${PADT}" y2="${H - PADB}" visibility="hidden" vector-effect="non-scaling-stroke"/>
+      <line class="cursor" id="oddsCursor" y1="${PADT}" y2="${H - PADB}" vector-effect="non-scaling-stroke"/>
+    </svg>`;
+    // Axis labels and the dot are HTML so they don't stretch with the plot.
+    const labels = ticks.map(t => `<span class="ax" style="top:${(y(t) / H * 100).toFixed(1)}%">${fmtTick(t)}</span>`).join('');
+    $('oddsChart').innerHTML = svg + labels +
+      `<span id="oddsDot" style="position:absolute;width:10px;height:10px;border-radius:50%;background:var(--ochre);box-shadow:0 0 0 2px var(--panel);transform:translate(-50%,-50%);pointer-events:none"></span>` +
+      `<div class="odds-tip" id="oddsTip" hidden></div>`;
+    const p = game.players;
+    const team = [...new Set([p[0], p[2]])].map(shortName).join(' & ');
+    $('oddsLabel').textContent = winp ? `S0/S2 ${team} · chance to win the game` : `S0/S2 ${team} · expected round margin`;
+    const sc = game.scores || [0, 0];
+    $('oddsNote').textContent = `critic sees all hands${winp ? ` · round starts ${sc[0]}–${sc[1]}` : ''}`;
+    odds = { vals, winp, x, y };
+    const svgEl = $('oddsChart').querySelector('svg');
+    const stepAt = e => {
+      const r = svgEl.getBoundingClientRect();
+      const fx = (e.clientX - r.left) / r.width * W;
+      const n = Math.round((fx - PADL) / (W - PADL - PADR) * (game.steps.length - 1));
+      return Math.max(0, Math.min(game.steps.length - 1, n));
+    };
+    svgEl.addEventListener('pointermove', e => {
+      const n = stepAt(e);
+      const h = $('oddsHover'), tip = $('oddsTip');
+      h.setAttribute('x1', x(n)); h.setAttribute('x2', x(n)); h.setAttribute('visibility', 'visible');
+      tip.hidden = false;
+      tip.style.left = `${Math.max(12, Math.min(88, x(n) / W * 100))}%`;
+      tip.innerHTML = `<b>${winp ? pct(vals[n]) : fmt(Math.round(vals[n]))}</b> · ${n}: ${esc(game.steps[n].text)}`;
+    });
+    svgEl.addEventListener('pointerleave', () => { $('oddsHover').setAttribute('visibility', 'hidden'); $('oddsTip').hidden = true; });
+    svgEl.addEventListener('click', e => { stop(); go(stepAt(e)); });
+    box.hidden = false;
+  }
+  function renderOdds() {
+    if (!odds) return;
+    const { vals, winp, x, y } = odds;
+    const v = vals[idx];
+    $('oddsNow').textContent = winp ? pct(v) : fmt(Math.round(v));
+    const d = idx > 0 ? v - vals[idx - 1] : 0;
+    $('oddsDelta').textContent = idx > 0 && Math.round(d) !== 0 ? `${d > 0 ? '▲' : '▼'} from ${winp ? pct(vals[idx - 1]) : fmt(Math.round(vals[idx - 1]))}` : '';
+    const c = $('oddsCursor');
+    c.setAttribute('x1', x(idx)); c.setAttribute('x2', x(idx));
+    const dot = $('oddsDot');
+    dot.style.left = `${x(idx) / W * 100}%`;
+    dot.style.top = `${y(v) / H * 100}%`;
   }
 
   function go(n) {

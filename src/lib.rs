@@ -29,6 +29,7 @@ pub mod features;
 pub mod hand;
 pub mod humanlog;
 pub mod infer;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod live;
 pub mod llm;
 pub mod passfill;

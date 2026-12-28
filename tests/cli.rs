@@ -77,6 +77,30 @@ fn arena_logs_feed_the_replay_viewer() {
 }
 
 #[test]
+fn replay_critic_judges_every_step() {
+    let dir = common::temp_path("cli-critic");
+    let d = dir.to_str().unwrap();
+    ok(&["arena", "h2", "random", "--rounds", "1", "--log", d, "--log-deals", "1", "--threads", "1"]);
+    let log = dir.join("deal-0000.json");
+    let critic = format!("{}/critic.dnet", common::random_dnet_dir());
+    let json = ok(&["replay", log.to_str().unwrap(), "--json", "--critic", &critic, "--start-scores", "300,-50"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    for r in v.as_array().unwrap() {
+        assert_eq!(r["scores"], serde_json::json!([300, -50]));
+        let steps = r["steps"].as_array().unwrap();
+        // A margin critic: every step has S0/S2's expected margin, and the
+        // last is the real one.
+        assert!(steps.iter().all(|s| s["eval"]["margin"].is_number()), "a step without eval");
+        let real = r["totals"][0].as_f64().unwrap() - r["totals"][1].as_f64().unwrap();
+        assert_eq!(steps.last().unwrap()["eval"]["margin"].as_f64().unwrap(), real);
+    }
+    // Without --critic, no eval.
+    let plain: serde_json::Value = serde_json::from_str(&ok(&["replay", log.to_str().unwrap(), "--json"])).unwrap();
+    assert!(plain[0]["steps"][0].get("eval").is_none());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn selfplay_writes_a_record_file() {
     let path = common::temp_path("cli.bin");
     ok(&["selfplay", "--out", path.to_str().unwrap(), "--rounds", "3", "--threads", "1"]);

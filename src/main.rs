@@ -25,12 +25,16 @@ usage:
       --progress FILE append a JSON line per finished deal or game to FILE
       --log DIR       write game logs (deal-NNNN.json, both seatings) for
                       the first --log-deals deals (default 20) to DIR
-  tichu replay <LOG.json>... [--out FILE] [--json]
+  tichu replay <LOG.json>... [--out FILE] [--json] [--critic FILE] [--start-scores A,B]
                                           build the visual replay viewer
                                           (one HTML file, default replay.html)
                                           from game logs (tichu arena --log,
                                           llm_match games/); --json prints the
-                                          replay data instead
+                                          replay data instead; --critic adds a
+                                          dnet critic's live win % (or expected
+                                          margin) to every step; --start-scores
+                                          replays each round as if S0/S2 had A
+                                          and S1/S3 B (default: the log's, or 0-0)
   tichu play <A> <B> [--seed S]           narrate one round (A = seats 0/2)
   tichu selfplay --out FILE [options]     export training records (see train/README.md)
       --bot NAME      bot in all four seats, and the label unless --q (default heuristic)
@@ -221,6 +225,22 @@ fn main() {
                 eprintln!("{USAGE}");
                 exit(2);
             }
+            let critic = args.flags.iter().find(|(k, _)| k == "critic").and_then(|(_, v)| v.clone()).map(|p| {
+                tichu_engine::dnet::nn::Critic::load(&p).unwrap_or_else(|e| {
+                    eprintln!("{e}");
+                    exit(1)
+                })
+            });
+            let judge = |st: &tichu_engine::engine::GameState, start: [i32; 2]| tichu_engine::dnet::judge::annotate(critic.as_ref().unwrap(), st, start);
+            let scores = args.flags.iter().find(|(k, _)| k == "start-scores").and_then(|(_, v)| v.clone()).map(|v| {
+                let n: Vec<i32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() != 2 {
+                    eprintln!("--start-scores wants A,B (e.g. 850,900)");
+                    exit(2);
+                }
+                [n[0], n[1]]
+            });
+            let opts = tichu_engine::replay::BuildOpts { eval: if critic.is_some() { Some(&judge) } else { None }, scores };
             let mut replays = Vec::new();
             for path in &args.positional {
                 let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
@@ -228,7 +248,7 @@ fn main() {
                     exit(1)
                 });
                 let before = replays.len();
-                match tichu_engine::replay::build_from_text(&text) {
+                match tichu_engine::replay::build_from_text_with(&text, opts) {
                     Ok(r) => replays.extend(r),
                     Err(e) => {
                         eprintln!("{path}: {e}");

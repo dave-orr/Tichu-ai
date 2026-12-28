@@ -20,6 +20,7 @@
 
 pub mod agent;
 pub mod feat;
+pub mod judge;
 pub mod nn;
 pub mod search;
 pub mod selfplay;

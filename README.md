@@ -196,6 +196,20 @@ instead of the page. The card art is the production
 client's (`client/public/cards/` in the tichu repo), copied to
 `viewer/cards/`.
 
+`--critic FILE` adds a dnet critic's verdict at every step, drawn as a line
+under the table (`src/dnet/judge.rs`). A critic trained with `--objective
+winprob` gives S0/S2's chance of winning the game: P(win) from the scores
+at the start of the round (`nets/winprob.bin`) plus the critic's predicted
+change; a margin critic gives the expected round margin. Once the round is
+over it is the real result. The critic sees all four hands, so this is an
+all-seeing number, not what any player knows; and it is asked from the seat
+about to act (the only seat it was trained from), so neighbouring steps can
+see the same position from different seats and the line wobbles where the
+critic disagrees with itself. Arena logs are rounds from 0-0, where one
+round moves the game little; `--start-scores 850,900` replays every round
+as if S0/S2 had 850 and S1/S3 900 (the bots played it at 0-0, so only the
+verdict changes). A log's own `scores` field is used if it has one.
+
 ## Checking against the TS engine
 
 ```sh
