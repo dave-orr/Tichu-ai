@@ -36,7 +36,7 @@ pub const NAMES: &[(&str, &str)] = &[
     ("pass2[~F]:BOT", "BOT with v2 passing (F = only these rules: o opponents, m Mah Jong vs Grand, p partner; e.g. pass2~o:h2): low singletons odd left / even right, Mah Jong before a Grand, partner gets my best card unless a gift would make me a Tichu hand"),
     ("net:PATH", "learned policy (a .tnet model from train/) plays its top choice; h2 for calls, passes, bombs out of turn"),
     ("labelN[/FLAGS]:BOT", "the selfplay --q labeler as a player: best of N guessed deals with BOT rollouts, h2 for the rest; flags e = --exact-endgame, iK = --infer K (label10/ei4:net:m.tnet)"),
-    ("best", "the live bot: dnet:nets/dnet2-c999.dnet (dnet2's final player net; it makes every decision). The path is relative to the working directory"),
+    ("best", "the live bot: dnet:nets/dnet4-c2849.dnet (dnet4's player net at chunk 2849, trained on game win probability; it makes every decision). The path is relative to the working directory"),
     ("search:PATH", "net:PATH plus search at every play (label24/ep3:net:PATH: 24 guessed deals over the net's top 3 moves, exact two-player endgames, keeps the net's move unless another is clearly ahead); about 0.1 s per play"),
     ("net@T:PATH", "net:PATH sampling its play from softmax(logits / T) instead of the top choice (net@0.5:m.tnet)"),
     ("dnet:PATH", "deep player net (a .dnet from train/dnet/) makes every decision: calls, passes, plays, bombs, wish, Dragon; no search"),
@@ -47,7 +47,7 @@ pub const NAMES: &[(&str, &str)] = &[
 /// The net behind `best` (the live bot), committed under `nets/` so a checkout
 /// (the live server's included) has it after `git pull`; see nets/README.md
 /// for where it came from. The path is relative to the working directory.
-pub const BEST_NET: &str = "nets/dnet2-c999.dnet";
+pub const BEST_NET: &str = "nets/dnet4-c2849.dnet";
 
 /// The full bot name `best` stands for.
 pub fn best_spec() -> String {

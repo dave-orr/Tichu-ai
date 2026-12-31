@@ -7,7 +7,7 @@ moves). Games with AI seats aren't Elo-rated.
 
 ## The bot
 
-`best` (in `src/bots/mod.rs`) is `dnet:nets/dnet2-c999.dnet`: one deep net
+`best` (in `src/bots/mod.rs`) is `dnet:nets/dnet4-c2849.dnet`: one deep net
 that makes every decision (calls, the pass, plays, bombs, the wish, the
 Dragon gift), with no search and no hand-written rules. See the README
 section on `best` for how it was measured. The model file (22 MB) is
@@ -17,7 +17,7 @@ nothing else (no Python, no GPU).
 ## Decision speed
 
 `cargo run --release --example decision_time -- best h2 10` times every
-decision on one thread: about 4 ms per play and 13 ms per pass. The seats a
+decision on one thread: about 3 ms per play and 8 ms per pass. The seats a
 `tichu live` process plays share one copy of the net in memory.
 
 ## What the server offers today

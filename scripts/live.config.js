@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 
 const repo = path.join(__dirname, '..');
-// The bot spec (default: `best`, the dnet2 net; see
+// The bot spec (default: `best`, the dnet4 net; see
 // src/bots/mod.rs). Model paths are relative to the repo (pm2's cwd below).
 const BOT = process.env.BOT || 'best';
 // Most seats played at once (the CLI's own default is 8). Override with
