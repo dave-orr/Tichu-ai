@@ -63,7 +63,7 @@ Once (on the host):
    `echo "BOT_TOKEN=$(openssl rand -hex 24)" >> ~/tichu/server/.env`.
 2. Install Rust (`curl https://sh.rustup.rs -sSf | sh`), clone this repo next
    to `~/tichu`, and `cargo build --release`.
-3. Nothing to copy: the model file the default `best` needs (the dnet2
+3. Nothing to copy: the model file the default `best` needs (the dnet4
    net, a few ms a decision on one core) is committed in `nets/`. Another
    bot spec (`BOT_SPEC=dnet:PATH` on the deploy) works too, but a model
    that isn't in `nets/` has to be copied to the host by hand.
@@ -155,7 +155,7 @@ mean over the deals, each with its standard error: `margin` (round points),
 hand began at 0-0) and `game` (the same from the real score):
 
 ```json
-{"net":"nets/dnet2-c999.dnet","seat":2,"deals":64,
+{"net":"nets/dnet4-c2849.dnet","seat":2,"deals":64,
  "decisions":[{"kind":"pass","pass":{"seat":2,"left":…,"partner":…,"right":…},"same":false,
                "delta":{"margin":14.2,"marginSe":9.8,"hand":8.1,"handSe":5.6,"game":12.0,"gameSe":8.3}},
               {"kind":"play","action":7,"suggestion":{"type":"pass"},"same":true}]}

@@ -132,30 +132,38 @@ Rough speed on 4 cores: ~4,000 heuristic-vs-heuristic rounds/s;
 
 ## The strongest bot: `best`
 
-`best` is the live bot: `dnet:nets/dnet2-c999.dnet`, the final player net of
-the dnet2 run (actor-critic self-play, `train/dnet/`, `runs/dnet2`). One net
-makes every decision: Grand and Small Tichu calls, the pass, plays, bombs out
-of turn, the wish and the Dragon gift. No search and no h2 rules. The model
-file (22 MB) is committed in `nets/`; the path is relative to the working
-directory. It replaced the assembled bot of Nov 2026 (`search:` over the v4
-gen3 net plus learned call and pass models, with h2's rules for the rest),
-called "old `best`" below.
+`best` is the live bot: `dnet:nets/dnet4-c2849.dnet`, the player net of the
+dnet4 run at chunk 2849 of 5000 (actor-critic self-play like dnet2, carried
+on from dnet3 with `--objective winprob`: its values are the change in the
+chance of winning the game, so its calls and plays take the game score into
+account; `train/dnet/`, `runs/dnet4`). One net makes every decision: Grand
+and Small Tichu calls, the pass, plays, bombs out of turn, the wish and the
+Dragon gift. No search and no h2 rules. The model file (22 MB) is committed
+in `nets/`; the path is relative to the working directory. It replaced
+`dnet:nets/dnet2-c999.dnet` (dnet2's final player net, live from Dec 16
+2026), called "dnet2" below, which had replaced the assembled bot of Nov
+2026 (`search:` over the v4 gen3 net plus learned call and pass models, with
+h2's rules for the rest), called "old `best`".
 
-Against old `best`, Dec 2026, duplicate, seed 77:
+Against dnet2, Dec 31 2026, duplicate, seed 90001:
 
 | match | size | result |
 |---|---|---|
-| full games to 1000 (`--games 1000`) | 1000 game pairs | **wins 60.1% ± 2.0**, +389.6 ± 35.5 per game |
-| single deals (`--rounds 2000`) | 2000 deals | +23.4 ± 6.3 per deal |
-| `dsearch:` over dnet2 vs old `best` | 400 deals | +23.4 ± 13.4 per deal (search adds nothing) |
+| full games to 1000 (`--games 1000`) | 1000 game pairs | **wins 79.5% ± 1.7**, +379.1 ± 23.8 per game |
+| single deals (`--rounds 2000`) | 2000 deals | +45.8 ± 5.5 per deal |
 
-Against `h2`: +101.3 ± 5.2 per deal over 2000 deals (old `best`: +98.2 ±
-5.9). Its calls succeed far more often than old `best`'s did in the game
-match (Tichu 75% against 42%, Grand 75% against 43%), and it goes out first
-55% of the time.
+Against `h2` (the run's own eval at chunk 2849): +127.2 ± 5.3 per deal over
+2000 deals, and 99.3% ± 0.5 of 500 full-game pairs. In the game match its
+calls succeed more often than dnet2's (Tichu 76% against 59%, Grand 70%
+against 61%) while it calls more, and it goes out first 60% of the time.
+
+dnet2 against old `best`, Dec 2026, duplicate, seed 77: wins 60.1% ± 2.0 of
+1000 full-game pairs (+389.6 ± 35.5 per game), +23.4 ± 6.3 per deal over
+2000 deals; `dsearch:` over dnet2 added nothing (+23.4 ± 13.4 over 400
+deals).
 
 Decision time (`cargo run --release --example decision_time -- best h2 10`,
-one thread): about 4 ms per play and 13 ms per pass, against old `best`'s
+one thread): about 3 ms per play and 8 ms per pass, against old `best`'s
 0.1 s per play. What putting it on the live server would take is in
 [docs/SERVER_BOT.md](docs/SERVER_BOT.md).
 
