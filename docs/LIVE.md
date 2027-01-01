@@ -75,7 +75,13 @@ Once (on the host):
    `MAX_SEATS` on the deploy to change it); past that, open seats wait until
    one of its games ends.
 
-Logs: `pm2 logs tichu-bot`. Each seat logs when it joins and finishes, and
+Logs: `pm2 logs tichu-bot`. The first line of each run says which bot and
+build are playing, e.g. `tichu live, build 2ca812c: bot best =
+dnet:nets/dnet4-c2849.dnet, ...` (the build is the commit the binary was
+compiled from, see `build.rs`; `-dirty` means tracked files had uncommitted
+changes). The bot sends the same two things (`bot`, `build`) with every join,
+and servers from dave-orr/tichu#167 on show them in the waiting room: on the
+Add bot button's tooltip, and under each bot that takes a seat. Each seat logs when it joins and finishes, and
 anything odd: a move the server refused, or the shadow out of step with the
 server (both should never happen; they mean a bug in the bridge).
 

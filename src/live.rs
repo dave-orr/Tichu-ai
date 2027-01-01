@@ -1028,11 +1028,24 @@ fn rescue(api: &Api, room: &str, player: Option<&str>, seat: Seat, tag: &str, s:
     false
 }
 
+/// The git commit this binary was built from (see build.rs), e.g. `2ca812c`.
+pub const BUILD: &str = env!("TICHU_BUILD");
+
+/// What the bot tells the server about itself on every join (shown to
+/// people in the waiting room; older servers ignore it): the spec it plays,
+/// with `best` spelled out, and the build.
+fn identity_body(cfg: &LiveConfig) -> Value {
+    json!({"name": cfg.name, "bot": crate::bots::resolve(&cfg.bot), "build": BUILD})
+}
+
 /// Run the matchmaking loop: claim open AI seats and play them.
 ///
 /// Run the matchmaking loop with bot `cfg.bot` (a `bots::by_name` spec).
 pub fn run(cfg: LiveConfig) -> Vec<SeatReport> {
     let api = Arc::new(Api::new(&cfg));
+    let spec = crate::bots::resolve(&cfg.bot);
+    let shown = if spec == cfg.bot { spec.clone() } else { format!("{} = {spec}", cfg.bot) };
+    eprintln!("tichu live, build {BUILD}: bot {shown}, server {}, up to {} seats", cfg.server, cfg.max_seats);
     let active = Arc::new(AtomicUsize::new(0));
     let started = Arc::new(AtomicUsize::new(0));
     let (rep_tx, rep_rx) = mpsc::channel::<SeatReport>();
@@ -1047,8 +1060,8 @@ pub fn run(cfg: LiveConfig) -> Vec<SeatReport> {
         let want_more = cfg.games == 0 || started.load(Ordering::SeqCst) < cfg.games;
         if want_more && active.load(Ordering::SeqCst) < cfg.max_seats {
             let joined = match &cfg.room {
-                Some(code) => api.post(&format!("/rooms/{code}/join"), json!({"name": cfg.name})),
-                None => api.post("/join", json!({"name": cfg.name})),
+                Some(code) => api.post(&format!("/rooms/{code}/join"), identity_body(&cfg)),
+                None => api.post("/join", identity_body(&cfg)),
             };
             match joined {
                 Ok(v) => {
@@ -1060,7 +1073,7 @@ pub fn run(cfg: LiveConfig) -> Vec<SeatReport> {
                     announced_idle = false;
                     let (room, seat) = (room.to_string(), seat as Seat);
                     let player = v["player"].as_str().map(String::from);
-                    eprintln!("[{room}:{seat}] joined as {} ({})", cfg.name, cfg.bot);
+                    eprintln!("[{room}:{seat}] joined as {} ({spec}, build {BUILD})", cfg.name);
                     active.fetch_add(1, Ordering::SeqCst);
                     started.fetch_add(1, Ordering::SeqCst);
                     let (api, cfg2, active, rep_tx) = (api.clone(), cfg.clone(), active.clone(), rep_tx.clone());
