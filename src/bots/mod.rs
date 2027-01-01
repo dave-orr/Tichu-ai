@@ -54,6 +54,15 @@ pub fn best_spec() -> String {
     format!("dnet:{BEST_NET}")
 }
 
+/// The bot spec a name stands for: `best` spelled out, anything else as is.
+pub fn resolve(name: &str) -> String {
+    if name == "best" {
+        best_spec()
+    } else {
+        name.to_string()
+    }
+}
+
 /// Construct a bundled bot by name.
 pub fn by_name(name: &str, seed: u64) -> Option<Box<dyn Bot>> {
     match name {
